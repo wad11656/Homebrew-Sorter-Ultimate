@@ -192,7 +192,7 @@ private:
     int gclFoldersMaxNameSum() const { return gclBundledPluginExtras() ? 126 : 30; }
     static inline bool blacklistActive() { return gclCfg.prefix != 0; }
     // "Compact Category Numbers": keep the "##" sort numbers 01..N with no gaps (default on).
-    // Saved in compact_category_numbers.txt next to the EBOOT; read on first use.
+    // Off while an empty no_compact_category_numbers file sits next to the EBOOT; read on first use.
     static bool gclCompactNumbers;
     static bool gclCompactLoaded;
     static bool hasCaseInsensitiveName(const std::vector<std::string>& names, const std::string& needle) {

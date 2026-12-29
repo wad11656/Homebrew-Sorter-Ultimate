@@ -777,24 +777,27 @@
 
     // --- "Compact Category Numbers" setting (app-level, next to the blacklist file) ---
     // One line, "1" (compact, the default) or "0".
-    static std::string gclCompactFilePath() {
-        return currentExecBaseDir() + "compact_category_numbers.txt";
+    // Compact Category Numbers is on unless this (empty) file sits next to the EBOOT.
+    static std::string gclNoCompactFilePath() {
+        return currentExecBaseDir() + "no_compact_category_numbers";
     }
 
     static void gclLoadCompactSetting() {
-        gclCompactNumbers = true;
+        gclCompactNumbers = !pathExists(gclNoCompactFilePath());
         gclCompactLoaded = true;
-        std::string txt;
-        if (!gclReadWholeText(gclCompactFilePath(), txt)) return;
-        for (char c : txt) {
-            if (c == '0') { gclCompactNumbers = false; break; }
-            if (c == '1') break;
-        }
     }
 
     static bool gclSaveCompactSetting() {
         gclCompactLoaded = true;
-        return gclWriteWholeText(gclCompactFilePath(), gclCompactNumbers ? "1\n" : "0\n");
+        const std::string path = gclNoCompactFilePath();
+        if (gclCompactNumbers) {
+            if (pathExists(path) && sceIoRemove(path.c_str()) < 0) return false;
+            return true;
+        }
+        SceUID fd = sceIoOpen(path.c_str(), PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+        if (fd < 0) return false;
+        sceIoClose(fd);
+        return true;
     }
 
     static bool gclSaveBlacklistFile() {
