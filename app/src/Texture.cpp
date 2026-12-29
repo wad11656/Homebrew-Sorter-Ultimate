@@ -53,6 +53,11 @@ Texture* texLoadPNGFromMemory(const unsigned char* data, int len) {
 
     for (int y = 0; y < h; ++y) memcpy(p2buf + y * tw, pix + y * w * 4, w * 4);
     stbi_image_free(pix);
+    // Repeat the last column/row once into the power-of-2 padding: a scaled,
+    // linearly filtered draw then blends the border with itself instead of
+    // with transparent black (faded or half-height edges).
+    if (w < tw) for (int y = 0; y < h; ++y) p2buf[y * tw + w] = p2buf[y * tw + w - 1];
+    if (h < th) memcpy(p2buf + h * tw, p2buf + (h - 1) * tw, (size_t)tw * 4);
 
     Texture* t = (Texture*)malloc(sizeof(Texture));
     if (!t) { free(p2buf); return nullptr; }

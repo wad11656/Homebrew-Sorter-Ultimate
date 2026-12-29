@@ -637,7 +637,7 @@ void KfeFileOps::performDelete(KernelFileExplorer* self) {
     ClockGuard cg; cg.boost333();
 
     // Open progress box (no icon, centered bar + two text lines)
-    self->msgBox = new MessageBox("Deleting...", nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
+    self->msgBox = new MessageBox(TR("fo_deleting", "Deleting..."), nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
     self->renderOneFrame();
 
     int ok = 0, fail = 0;
@@ -699,15 +699,15 @@ void KfeFileOps::performDelete(KernelFileExplorer* self) {
     }
 
     // Feedback toast, like Move/Copy
-    char res[64];
+    char res[160];
     if (fail == 0) {
-        snprintf(res, sizeof(res), "Deleted %d item(s)", ok);
+        snprintf(res, sizeof(res), TR("fo_deleted_items", "Deleted %d item(s)"), ok);
         self->drawMessage(res, COLOR_GREEN);
     } else if (ok == 0) {
-        snprintf(res, sizeof(res), "Delete failed (%d)", fail);
+        snprintf(res, sizeof(res), TR("fo_delete_failed_count", "Delete failed (%d)"), fail);
         self->drawMessage(res, COLOR_RED);
     } else {
-        snprintf(res, sizeof(res), "Deleted %d, failed %d", ok, fail);
+        snprintf(res, sizeof(res), TR("fo_deleted_failed", "Deleted %d, failed %d"), ok, fail);
         self->drawMessage(res, COLOR_YELLOW);
     }
     sceKernelDelayThread(800 * 1000);
@@ -749,7 +749,7 @@ bool KfeFileOps::copyOne(const std::string& src, const std::string& dst, GameIte
         // Audit folder copies and retry missing files a couple times.
         bool detailHiddenForVerify = false;
         if (self && self->msgBox) {
-            self->msgBox->setMessage("Verifying...");
+            self->msgBox->setMessage(TR("fo_verifying", "Verifying..."));
             self->msgBox->setProgressDetailVisible(false);
             detailHiddenForVerify = true;
             self->renderOneFrame();

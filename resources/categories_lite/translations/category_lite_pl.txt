@@ -1,0 +1,22 @@
+Wyswietlanie kategorii
+Wybierz sposob wyswietlania kategorii dla Gier/Homebrew.
+Wiele kart pamieci
+Menu kontekstowe
+Foldery
+Przedrostek kategorii
+Uzyj przedrostka "CAT_" do rozpoznawania kategorii.
+Brak przedrostka
+Przedrostek CAT
+Pokaz nieskategoryzowane
+Pozwala ukryc zawartosc bez kategorii.
+Nie pokazuj
+Karta pamieci
+Pamiec wewnetrzna
+Karta i pamiec
+Sortuj kategorie
+Pozwala sortować kategorie przy użyciu CAT_XX lub XXhomebrew.
+Nie
+Tak
+Nieskategoryzowane
+Wedlug kategorii
+Foldery (z mediami EBOOT)

@@ -775,6 +775,28 @@
         }
     }
 
+    // --- "Compact Category Numbers" setting (app-level, next to the blacklist file) ---
+    // One line, "1" (compact, the default) or "0".
+    static std::string gclCompactFilePath() {
+        return currentExecBaseDir() + "compact_category_numbers.txt";
+    }
+
+    static void gclLoadCompactSetting() {
+        gclCompactNumbers = true;
+        gclCompactLoaded = true;
+        std::string txt;
+        if (!gclReadWholeText(gclCompactFilePath(), txt)) return;
+        for (char c : txt) {
+            if (c == '0') { gclCompactNumbers = false; break; }
+            if (c == '1') break;
+        }
+    }
+
+    static bool gclSaveCompactSetting() {
+        gclCompactLoaded = true;
+        return gclWriteWholeText(gclCompactFilePath(), gclCompactNumbers ? "1\n" : "0\n");
+    }
+
     static bool gclSaveBlacklistFile() {
         std::string out;
         auto emit = [&](const char* dev, const std::vector<std::string>& list) {
@@ -834,8 +856,18 @@
         return gclFindPrxByNameAny(primaryRoot, "category_lite_v1.8.prx");
     }
 
+    // Bundled plugin package: resources/categories_lite/ holds category_lite.prx,
+    // readme.txt and a translations/ folder of category_lite_XX.txt files.
+    static std::string gclBundledDir() {
+        return currentExecBaseDir() + "resources/categories_lite";
+    }
+
     static std::string gclBundledPrxPath() {
-        return currentExecBaseDir() + "resources/category_lite.prx";
+        const std::string p = gclBundledDir() + "/category_lite.prx";
+        if (pathExists(p)) return p;
+        // Fallback: older app copies kept the PRX loose in resources/.
+        const std::string legacy = currentExecBaseDir() + "resources/category_lite.prx";
+        return pathExists(legacy) ? legacy : p;
     }
 
     bool gclFilesEqual(const std::string& a, const std::string& b) {
@@ -1349,8 +1381,7 @@
             // (no old.prx, no v1.8.prx), the legacy plugin was removed externally.
             if (gclOldPrxPath.empty() && gclFindCategoryLiteV18PrxAny(primaryRoot).empty()) {
                 if (havePrx) {
-                    std::string baseDir = currentExecBaseDir();
-                    std::string src = baseDir + "resources/category_lite.prx";
+                    std::string src = gclBundledPrxPath();
                     SceIoStat srcSt{}, curSt{};
                     if (pathExists(src, &srcSt) && pathExists(gclPrxPath, &curSt) &&
                         srcSt.st_size == curSt.st_size) {
@@ -2748,7 +2779,10 @@
 
             // Activate v1.8 PRX.
             bool haveV18 = false;
-            if (pathExists(bundledPrx)) haveV18 = gclForceCopyFile(bundledPrx, prxActive);
+            if (pathExists(bundledPrx)) {
+                haveV18 = gclForceCopyFile(bundledPrx, prxActive);
+                if (haveV18) gclInstallBundledTranslations(prxActive, /*overwrite=*/true);
+            }
             if (!haveV18 && pathExists(prxV18)) haveV18 = gclForceMoveFile(prxV18, prxActive);
             if (!haveV18 && !pathExists(prxActive) && pathExists(prxOld)) {
                 gclForceCopyFile(prxOld, prxActive);
@@ -2819,6 +2853,15 @@
         gclOldPrxPath = pathExists(prxOld) ? prxOld : std::string();
         gclLegacyMode = enableLegacy;
         gclFiltersLoaded = false; gclLegacyFilterLoaded = false;
+
+        // A legacy plugin has no "Folders (w/ EBOOT media)" (mode 3): fall back to Folders
+        if (enableLegacy) {
+            gclLoadConfig();
+            if (gclCfg.mode == 3) {
+                gclCfg.mode = 2;
+                gclSaveConfig();
+            }
+        }
     }
 
     // Detect whether boot should migrate a legacy (headerless) filter file.
@@ -3079,6 +3122,7 @@
             gclCfgLoaded = true;
         }
         gclLoadBlacklistFor(defaultBlacklistRoot());
+        gclLoadCompactSetting();
     }
 
     static bool gclSaveConfig() {
@@ -3095,69 +3139,92 @@
 
     // Helpers to stringify current values (labels from the plugin’s language table)
     static const char* gclModeLabel(uint32_t m) {
-        switch (m) { case 0: return "Multi MS"; case 1: return "Contextual menu"; case 2: return "Folders"; default: return "?"; }
+        switch (m) { case 0: return TR("gcl_mode_multi_ms", "Multi MS");
+                     case 1: return TR("gcl_mode_contextual", "Contextual menu");
+                     case 2: return TR("gcl_mode_folders", "Folders");
+                     case 3: return TR("gcl_mode_folders_media", "Folders (w/ EBOOT media)");
+                     default: return "?"; }
     }
     static const char* gclPrefixLabel(uint32_t p) {
-        return (p==0) ? "None" : "Use CAT prefix";
+        return (p==0) ? TR("gcl_prefix_none", "None") : TR("gcl_prefix_use_cat", "Use CAT prefix");
     }
     static const char* gclUncatLabel(uint32_t u, bool go) {
-        switch (u) { case 0: return "No";
-                    case 1: return "Only Memory Stick\u2122";
-                    case 2: return "Only System Storage";
-                    case 3: return "Both";
+        switch (u) { case 0: return TR("gcl_uncat_no", "No");
+                    case 1: return TR("gcl_uncat_only_ms_tm", "Only Memory Stick\u2122");
+                    case 2: return TR("gcl_uncat_only_ef", "Only System Storage");
+                    case 3: return TR("gcl_uncat_both", "Both");
                     default: return "?"; }
     }
     static const char* gclSortLabel(uint32_t s) {
-        return (s==0) ? "No" : "Yes";
+        return (s==0) ? TR("gcl_sort_no", "No") : TR("gcl_sort_yes", "Yes");
+    }
+
+    // Settings-row label as "<label>: ". Translation files can lose the trailing
+    // space (editors strip it), so normalise: trim, then make sure it ends in
+    // ": " (an ASCII or full-width colon is kept as written).
+    static std::string gclRowLabel(const char* s) {
+        std::string l = s ? s : "";
+        while (!l.empty() && (l.back() == ' ' || l.back() == '\t')) l.pop_back();
+        const bool fullWidthColon = l.size() >= 3 && l.compare(l.size() - 3, 3, "\xEF\xBC\x9A") == 0;
+        if (!fullWidthColon && (l.empty() || l.back() != ':')) l += ':';
+        if (!fullWidthColon) l += ' ';
+        return l;
     }
 
     void buildGclSettingsRowsFromState() {
-        const int prevSel = selectedIndex, prevOff = scrollOffset;
+        // Stay on the same setting when rows above it come or go
+        const int prevKind = (view == View_GclSettings) ? gclRowKindAt(selectedIndex) : -1;
+        const int prevSel = selectedIndex;
 
         entries.clear(); entryPaths.clear(); entryKinds.clear();
         rowFlags.clear(); rowFreeBytes.clear(); rowReason.clear(); rowNeedBytes.clear(); rowTotalBytes.clear(); rowPresent.clear();
+        gclRowKinds.clear();
 
-        gclLoadBlacklistFor(currentDevice);
+        // Only the bundled plugin on 6.60/6.61 has "Folders (w/ EBOOT media)"
+        if (gclCfg.mode == 3 && !gclBundledPluginExtras()) {
+            gclCfg.mode = 2;
+            gclSaveConfig();
+        }
 
-        auto add = [&](const std::string& label, bool disabled = false){
+        auto add = [&](int kind, const std::string& label){
             SceIoDirent e{}; e.d_stat.st_mode = FIO_S_IFDIR;
             strncpy(e.d_name, label.c_str(), sizeof(e.d_name)-1);
             entries.push_back(e);
             entryPaths.emplace_back("");
             entryKinds.push_back(GameItem::ISO_FILE);
-            rowFlags.push_back(disabled ? ROW_DISABLED : 0); rowFreeBytes.push_back(0);
+            rowFlags.push_back(0); rowFreeBytes.push_back(0);
             rowReason.push_back(RD_NONE); rowNeedBytes.push_back(0);
+            gclRowKinds.push_back(kind);
         };
 
-        gclLoadBlacklistFor(currentDevice);
-        const auto& blNow = gclBlacklistMap[blacklistRootKey(currentDevice)];
-
-        {
-            char buf[64];
-            snprintf(buf, sizeof(buf), "Folder Rename Blacklist: %d item%s", (int)blNow.size(),
-                     blNow.size() == 1 ? "" : "s");
-            add(buf, gclCfg.prefix == 0);
+        // Above the divider, only what applies: the blacklist works on the CAT_ prefix,
+        // compacting on the "##" sort numbers.
+        if (blacklistActive()) {
+            gclLoadBlacklistFor(currentDevice);
+            const auto& blNow = gclBlacklistMap[blacklistRootKey(currentDevice)];
+            char buf[128];
+            snprintf(buf, sizeof(buf),
+                     blNow.size() == 1 ? TR("gcl_blacklist_n_item", "%d item")
+                                       : TR("gcl_blacklist_n_items", "%d items"),
+                     (int)blNow.size());
+            add(GCL_ROW_Blacklist, gclRowLabel(TR("gcl_row_blacklist", "Folder Rename Blacklist: ")) + buf);
         }
-        add(std::string("Category Mode: ")      + gclModeLabel(gclCfg.mode));
-        add(std::string("Category Prefix: ")    + gclPrefixLabel(gclCfg.prefix));
-        add(std::string("Show Uncategorized: ") + gclUncatLabel(gclCfg.uncategorized, hasSystemStorage()));
-        add(std::string("Sort Categories: ")    + gclSortLabel(gclCfg.catsort));
-
-        selectedIndex = std::min(prevSel, (int)entries.size()-1);
-        scrollOffset  = std::min(prevOff, std::max(0, (int)entries.size()-1));
-        // Keep selection on a selectable row
-        if (!entries.empty()) {
-            if (selectedIndex < 0) selectedIndex = 0;
-            int firstEnabled = 0;
-            while (firstEnabled < (int)entries.size() && (rowFlags[firstEnabled] & ROW_DISABLED)) firstEnabled++;
-            if (firstEnabled >= (int)entries.size()) firstEnabled = 0;
-            if (selectedIndex >= (int)rowFlags.size() || (rowFlags[selectedIndex] & ROW_DISABLED)) {
-                selectedIndex = firstEnabled;
-            }
-            if (selectedIndex < scrollOffset) scrollOffset = selectedIndex;
-            const int visible = gclSettingsVisibleRows();
-            if (selectedIndex >= scrollOffset + visible) scrollOffset = selectedIndex - visible + 1;
+        if (gclCfg.catsort) {
+            if (!gclCompactLoaded) gclLoadCompactSetting();
+            add(GCL_ROW_Compact, gclRowLabel(TR("gcl_row_compact", "Compact Category Numbers: ")) + gclSortLabel(gclCompactNumbers ? 1 : 0));
         }
+        gclTopRowCount = (int)entries.size();
+
+        add(GCL_ROW_Mode,   gclRowLabel(TR("gcl_row_mode", "Category Mode: "))           + gclModeLabel(gclCfg.mode));
+        add(GCL_ROW_Prefix, gclRowLabel(TR("gcl_row_prefix", "Category Prefix: "))       + gclPrefixLabel(gclCfg.prefix));
+        add(GCL_ROW_Uncat,  gclRowLabel(TR("gcl_row_uncat", "Show Uncategorized: "))     + gclUncatLabel(gclCfg.uncategorized, hasSystemStorage()));
+        add(GCL_ROW_Sort,   gclRowLabel(TR("gcl_row_sort", "Sort Categories: "))         + gclSortLabel(gclCfg.catsort));
+
+        int sel = (prevKind >= 0) ? gclRowIndexOf(prevKind) : -1;
+        if (sel < 0) sel = std::min(prevSel, (int)entries.size() - 1);
+        if (sel < 0) sel = 0;
+        selectedIndex = sel;
+        scrollOffset = 0;   // the whole list always fits (drawGclSettingsMenu)
         showRoots = false; view = View_GclSettings;
     }
 
@@ -3167,18 +3234,15 @@
         const auto& blNow = gclBlacklistMap[blacklistRootKey(currentDevice)];
         optMenuOwnedLabels.reserve(blNow.size() + 3);
         std::vector<OptionItem> items;
-        optMenuOwnedLabels.push_back("Add new...");
+        optMenuOwnedLabels.push_back(TR("gcl_blacklist_add_new", "Add new..."));
         items.push_back({optMenuOwnedLabels.back().c_str(), false});
-        if (blNow.empty()) {
-            optMenuOwnedLabels.push_back("(No entries)");
-            items.push_back({optMenuOwnedLabels.back().c_str(), true});
-        } else {
-            for (const auto& word : blNow) {
-                optMenuOwnedLabels.push_back(word);
-                items.push_back({optMenuOwnedLabels.back().c_str(), false});
-            }
+        for (const auto& word : blNow) {
+            optMenuOwnedLabels.push_back(word);
+            items.push_back({optMenuOwnedLabels.back().c_str(), false});
         }
-        optMenu = new OptionListMenu("Folder Rename Blacklist", "Block these folder names from auto-prefixing with \"CAT_\"/converting to categories.", items, SCREEN_WIDTH, SCREEN_HEIGHT);
+        optMenu = new OptionListMenu(TR("gcl_blacklist_title", "Folder Rename Blacklist"),
+                                     TR("gcl_blacklist_desc", "Block these folder names from auto-prefixing with \"CAT_\"/converting to categories."),
+                                     items, SCREEN_WIDTH, SCREEN_HEIGHT);
         gclPending = GCL_SK_Blacklist;
         if (selectIndex < 0) selectIndex = 0;
         if (selectIndex >= (int)items.size()) selectIndex = (int)items.size() - 1;
@@ -3214,7 +3278,7 @@
             s_catNamingEnforced.erase(root);
         }
 
-        const char* popText = "Populating...";
+        const char* popText = TR("sc_populating", "Populating...");
         const float popScale = 1.0f;
         const int popPadX = 10;
         const int popPadY = 24;
@@ -3264,8 +3328,9 @@
 
             // Build rows (now showing the values from gclite.bin)
             buildGclSettingsRowsFromState();
-            if ((int)entries.size() > 1) {
-                selectedIndex = 1;
+            const int modeRow = gclRowIndexOf(GCL_ROW_Mode);
+            if (modeRow >= 0) {
+                selectedIndex = modeRow;
                 scrollOffset = 0;
             }
         }
@@ -3273,27 +3338,14 @@
     // New / renamed category named "Uncategorized" or "VIDEO": an OK box explaining why it was refused.
     void showReservedCategoryNameModal(bool video) {
         msgBox = new MessageBox(
-            video ? "Reserved name\n\"VIDEO\" is the folder CFW uses for UMD Video ISOs, so it can't be a category. "
-                    "Please choose another name."
-                  : "Reserved name\n\"Uncategorized\" is the built-in entry for apps not placed in a category folder. "
-                    "Please choose another name.",
-            okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
+            video ? TR("gcl_reserved_name_video",
+                       "Reserved name\n\"VIDEO\" is the folder CFW uses for UMD Video ISOs, so it can't be a category. "
+                       "Please choose another name.")
+                  : TR("gcl_reserved_name_uncat",
+                       "Reserved name\n\"Uncategorized\" is the built-in entry for apps not placed in a category folder. "
+                       "Please choose another name."),
+            okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_ok", "OK"),
             10, 18, 106, 10, 294, 120, PSP_CTRL_CROSS);  // 10px per char: wraps before the right border
-        msgBox->setOkAlignLeft(true);
-        msgBox->setOkPosition(10, 7);
-        msgBox->setOkStyle(0.7f, 0xFFBBBBBB);
-        msgBox->setOkTextOffset(-2, -1);
-        msgBox->setSubtitleStyle(0.7f, 0xFFBBBBBB);
-        msgBox->setSubtitleGapAdjust(-8);
-    }
-
-    void showBlacklistPrefixDisabledModal() {
-        msgBox = new MessageBox(
-            R"(Prefixes not enabled
-When "Category prefix" is enabled, use this blacklist to block certain folders from auto-converting/renaming to
-"CAT_..." Category folders.)",
-            okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
-            10, 18, 106, 9, 294, 120, PSP_CTRL_CROSS);
         msgBox->setOkAlignLeft(true);
         msgBox->setOkPosition(10, 7);
         msgBox->setOkStyle(0.7f, 0xFFBBBBBB);
@@ -3313,6 +3365,13 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
         const int popExtraW = 4;
         int popPanelW = (int)(popTextW + popPadX * 2 + popExtraW + 0.5f) + widthAdjustPx;
         if (popPanelW < 90) popPanelW = 90;
+        // A translated text can be longer than its size reference: never cut it off.
+        // (Only kicks in when the text is clearly wider than the reference allows;
+        // the English "Loading..." vs "Populating..." -30 sizing is unaffected.)
+        if (ref != text) {
+            const int minW = (int)(measureTextWidth(popScale, text) + popPadX / 2 + 0.5f);
+            if (popPanelW < minW) popPanelW = minW;
+        }
         const int popBottom = 14;
         const int popPanelH = popPadY + popLineH + popBottom - 24;
         const int popWrapTweak = 32;
@@ -3331,41 +3390,46 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
         if (idx < 0) return;
         optMenuOwnedWarnings.clear();
 
+        const int kind = gclRowKindAt(idx);
+        if (kind < 0) return;
         if (idx < (int)rowFlags.size() && (rowFlags[idx] & ROW_DISABLED)) {
-            if (idx == 0) {
-                showBlacklistPrefixDisabledModal();
-                return;
-            }
-            drawMessage("Enable CAT prefix first", COLOR_RED);
+            drawMessage(TR("gcl_enable_prefix_first", "Enable CAT prefix first"), COLOR_RED);
             sceKernelDelayThread(600*1000);
             return;
         }
 
-        // No master toggles here anymore - just open the pickers for 0..4
+        // No master toggles here anymore - just open the picker for the row's setting
         const bool hasEf0 = hasSystemStorage();
 
-        if (idx == 0) {
+        if (kind == GCL_ROW_Blacklist) {
             gclBlacklistDirty = false;
             openBlacklistModal(0);
-        } else if (idx == 1) {
-            // Category mode
-            MessageBox* loadingBox = pushSizedStatusModal("Loading...", "Populating...", -30);
+        } else if (kind == GCL_ROW_Mode) {
+            // Category mode. The folder scan below takes a moment, except with the bundled
+            // plugin on 6.60/6.61, which skips it.
+            MessageBox* loadingBox = gclBundledPluginExtras() ? nullptr :
+                pushSizedStatusModal(TR("common_loading", "Loading..."),
+                                     TR("sc_populating", "Populating..."), -30);
             optMenuOwnedWarnings.clear();
             FolderModeConstraints folderConstraints = computeFolderModeConstraints(gclCfg.uncategorized);
-            const char* foldersWarning = R"(Max. 8 Folders. 30-char limit for
-each Category+App folder name.)";
-            if (folderConstraints.tooLongCategory) {
-                optMenuOwnedWarnings.push_back(R"(Max. 8 Folders. 30-char limit for
+            // The bundled plugin on 6.60/6.61 has no Folders limits to warn about, and adds
+            // "Folders (w/ EBOOT media)"; a legacy plugin or other firmware doesn't get that row.
+            const bool pluginExtras = gclBundledPluginExtras();
+            const char* foldersWarning = pluginExtras ? nullptr : TR("gcl_mode_folders_warning", R"(Max. 8 Folders. 30-char limit for
 each Category+App folder name.)");
-                foldersWarning = optMenuOwnedWarnings.back().c_str();
-            }
             std::vector<OptionItem> items = {
-                {"Multi MS", false},
-                {"Contextual menu", false},
-                {"Folders", !folderConstraints.foldersAllowed, foldersWarning}
+                {TR("gcl_mode_multi_ms", "Multi MS"), false},
+                {TR("gcl_mode_contextual", "Contextual menu"), false},
+                {TR("gcl_mode_folders", "Folders"), !folderConstraints.foldersAllowed, foldersWarning}
             };
-            optMenu = new OptionListMenu("Category Mode", "Choose how you want your categories to be presented in the XMB.", items, SCREEN_WIDTH, SCREEN_HEIGHT);
+            if (pluginExtras) {
+                items.push_back({TR("gcl_mode_folders_media", "Folders (w/ EBOOT media)"), !folderConstraints.foldersAllowed});
+            }
+            optMenu = new OptionListMenu(TR("gcl_mode_title", "Category Mode"),
+                                         TR("gcl_mode_desc", "Choose how you want your categories to be presented in the XMB."),
+                                         items, SCREEN_WIDTH, SCREEN_HEIGHT);
             optMenu->setWidthOverride(352);
+            optMenu->setMinVisibleRows((int)items.size());
             gclPending = GCL_SK_Mode;
             optMenu->setSelected((int)gclCfg.mode);
             popModal(loadingBox);
@@ -3374,14 +3438,17 @@ each Category+App folder name.)");
             SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
             optMenu->primeButtons(now.Buttons);
             inputWaitRelease = true;
-        } else if (idx == 2) {
+        } else if (kind == GCL_ROW_Prefix) {
             // Category prefix
             const bool disableCatPrefix =
-                (gclCfg.mode == 2) && !computeFolderModeConstraints(gclCfg.uncategorized, 1, gclCfg.catsort).foldersAllowed;
+                gclIsFolderMode(gclCfg.mode) && !computeFolderModeConstraints(gclCfg.uncategorized, 1, gclCfg.catsort).foldersAllowed;
             std::vector<OptionItem> items = {
-                {"None", false}, {"Use CAT prefix", disableCatPrefix}
+                {TR("gcl_prefix_none", "None"), false},
+                {TR("gcl_prefix_use_cat", "Use CAT prefix"), disableCatPrefix}
             };
-            optMenu = new OptionListMenu("Category Prefix", "Require the \"CAT_\" prefix on folders meant to act as categories.", items, SCREEN_WIDTH, SCREEN_HEIGHT);
+            optMenu = new OptionListMenu(TR("gcl_prefix_title", "Category Prefix"),
+                                         TR("gcl_prefix_desc", "Require the \"CAT_\" prefix on folders meant to act as categories."),
+                                         items, SCREEN_WIDTH, SCREEN_HEIGHT);
             gclPending = GCL_SK_Prefix;
             optMenu->setSelected((int)gclCfg.prefix);
 
@@ -3389,18 +3456,21 @@ each Category+App folder name.)");
             SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
             optMenu->primeButtons(now.Buttons);
             inputWaitRelease = true;
-        } else if (idx == 3) {
+        } else if (kind == GCL_ROW_Uncat) {
             // Show uncategorized
-            const bool disableMsUncat = (gclCfg.mode == 2) && uncategorizedChoiceExceedsFoldersLimit(1);
-            const bool disableEfUncat = (gclCfg.mode == 2) && uncategorizedChoiceExceedsFoldersLimit(2);
-            const bool disableBothUncat = (gclCfg.mode == 2) && uncategorizedChoiceExceedsFoldersLimit(3);
+            const bool foldersMode = gclIsFolderMode(gclCfg.mode);
+            const bool disableMsUncat = foldersMode && uncategorizedChoiceExceedsFoldersLimit(1);
+            const bool disableEfUncat = foldersMode && uncategorizedChoiceExceedsFoldersLimit(2);
+            const bool disableBothUncat = foldersMode && uncategorizedChoiceExceedsFoldersLimit(3);
             std::vector<OptionItem> items = {
-                {"No", false},
-                {"Only Memory Stick", disableMsUncat},
-                {"Only System Storage", !hasEf0 || disableEfUncat},
-                {"Both", !hasEf0 || disableBothUncat}
+                {TR("gcl_uncat_no", "No"), false},
+                {TR("gcl_uncat_only_ms", "Only Memory Stick"), disableMsUncat},
+                {TR("gcl_uncat_only_ef", "Only System Storage"), !hasEf0 || disableEfUncat},
+                {TR("gcl_uncat_both", "Both"), !hasEf0 || disableBothUncat}
             };
-            optMenu = new OptionListMenu("Show Uncategorized", "Enable the \"Uncategorized\" category for games not placed in a category subfolder.", items, SCREEN_WIDTH, SCREEN_HEIGHT);
+            optMenu = new OptionListMenu(TR("gcl_uncat_title", "Show Uncategorized"),
+                                         TR("gcl_uncat_desc", "Enable the \"Uncategorized\" category for games not placed in a category subfolder."),
+                                         items, SCREEN_WIDTH, SCREEN_HEIGHT);
             gclPending = GCL_SK_Uncat;
             optMenu->setSelected((int)gclCfg.uncategorized);
             optMenu->setOptionsOffsetAdjust(-3);
@@ -3410,16 +3480,34 @@ each Category+App folder name.)");
             SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
             optMenu->primeButtons(now.Buttons);
             inputWaitRelease = true;
-        } else if (idx == 4) {
+        } else if (kind == GCL_ROW_Sort) {
             // Sort categories
             const bool disableSortYes =
-                (gclCfg.mode == 2) && !computeFolderModeConstraints(gclCfg.uncategorized, gclCfg.prefix, 1).foldersAllowed;
-            std::vector<OptionItem> items = { {"No", false}, {"Yes", disableSortYes} };
-            optMenu = new OptionListMenu("Sort Categories", "Sort categories by using a \"##\" prefix. E.g.: \"01MyCategory\", \"CAT_02MyCategory\"", items, SCREEN_WIDTH, SCREEN_HEIGHT);
+                gclIsFolderMode(gclCfg.mode) && !computeFolderModeConstraints(gclCfg.uncategorized, gclCfg.prefix, 1).foldersAllowed;
+            std::vector<OptionItem> items = { {TR("gcl_sort_no", "No"), false}, {TR("gcl_sort_yes", "Yes"), disableSortYes} };
+            optMenu = new OptionListMenu(TR("gcl_sort_title", "Sort Categories"),
+                                         TR("gcl_sort_desc", "Sort categories by using a \"##\" prefix. E.g.: \"01MyCategory\", \"CAT_02MyCategory\""),
+                                         items, SCREEN_WIDTH, SCREEN_HEIGHT);
+            optMenu->setWidthOverride(352);
             gclPending = GCL_SK_Sort;
             optMenu->setSelected((int)gclCfg.catsort);
 
             // NEW: Prime & debounce so held X/O won't auto-activate the choice
+            SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
+            optMenu->primeButtons(now.Buttons);
+            inputWaitRelease = true;
+        } else if (kind == GCL_ROW_Compact) {
+            // Compact category numbers
+            std::vector<OptionItem> items = { {TR("gcl_sort_no", "No"), false}, {TR("gcl_sort_yes", "Yes"), false} };
+            optMenu = new OptionListMenu(TR("gcl_compact_title", "Compact Category Numbers"),
+                                         TR("gcl_compact_desc", "Keep the \"##\" sort numbers in a row (01, 02, 03...) with no gaps when categories are added or removed."),
+                                         items, SCREEN_WIDTH, SCREEN_HEIGHT);
+            optMenu->setWidthOverride(352);
+            gclPending = GCL_SK_Compact;
+            if (!gclCompactLoaded) gclLoadCompactSetting();
+            optMenu->setSelected(gclCompactNumbers ? 1 : 0);
+
+            // Prime & debounce so held X/O won't auto-activate the choice
             SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
             optMenu->primeButtons(now.Buttons);
             inputWaitRelease = true;
@@ -3451,33 +3539,117 @@ each Category+App folder name.)");
         return true;
     }
 
-    // Ensure category_lite.prx exists under <root>/SEPLUGINS
-    // If missing, copy it from "<app base>/resources/category_lite.prx"
+    // Install the bundled translations (resources/categories_lite/translations/*.txt)
+    // into a "translations" folder next to the installed category_lite.prx -- the
+    // first place the plugin looks for its System Settings language files.
+    //  overwrite=false: only add files that are missing (cheap: one stat per file,
+    //                   so it is safe to run on every launch).
+    //  overwrite=true:  also refresh files that differ from the bundled copy (used
+    //                   when the PRX itself was just installed or updated).
+    void gclInstallBundledTranslations(const std::string& prxPath, bool overwrite) {
+        if (prxPath.empty()) return;
+        const std::string prxDir = parentOf(prxPath);
+        if (prxDir.empty()) return;
+
+        const std::string srcDir = gclBundledDir() + "/translations";
+        const std::string dstDir = joinDirFile(prxDir, "translations");
+
+        SceUID d = kfeIoOpenDir(srcDir.c_str());
+        if (d < 0) return;
+        bool dstReady = dirExists(dstDir);
+        SceIoDirent ent; memset(&ent, 0, sizeof(ent));
+        while (kfeIoReadDir(d, &ent) > 0) {
+            trimTrailingSpaces(ent.d_name);
+            if (ent.d_name[0] == '.' || FIO_S_ISDIR(ent.d_stat.st_mode)) { memset(&ent, 0, sizeof(ent)); continue; }
+
+            const std::string src = joinDirFile(srcDir, ent.d_name);
+            const std::string dst = joinDirFile(dstDir, ent.d_name);
+            memset(&ent, 0, sizeof(ent));
+
+            if (pathExists(dst) && (!overwrite || gclFilesEqual(src, dst))) continue;
+            if (!dstReady) {
+                sceIoMkdir(dstDir.c_str(), 0777);
+                dstReady = dirExists(dstDir);
+                if (!dstReady) break;
+            }
+            gclForceCopyFile(src, dst);
+        }
+        kfeIoCloseDir(d);
+    }
+
+    // From-scratch install: copy the rest of the bundled folder's top-level files
+    // (e.g. readme.txt) next to the freshly installed PRX, without clobbering any.
+    void gclInstallBundledFolderExtras(const std::string& dstDir) {
+        const std::string srcDir = gclBundledDir();
+        SceUID d = kfeIoOpenDir(srcDir.c_str());
+        if (d < 0) return;
+        SceIoDirent ent; memset(&ent, 0, sizeof(ent));
+        while (kfeIoReadDir(d, &ent) > 0) {
+            trimTrailingSpaces(ent.d_name);
+            const bool skip = ent.d_name[0] == '.' || FIO_S_ISDIR(ent.d_stat.st_mode) ||
+                              strcasecmp(ent.d_name, "category_lite.prx") == 0;
+            const std::string src = joinDirFile(srcDir, ent.d_name);
+            const std::string dst = joinDirFile(dstDir, ent.d_name);
+            memset(&ent, 0, sizeof(ent));
+            if (skip || pathExists(dst)) continue;
+            gclForceCopyFile(src, dst);
+        }
+        kfeIoCloseDir(d);
+    }
+
+    // Ensure category_lite.prx is installed for the given SEPLUGINS dir.
+    //  - If the configured/found PRX already lives in that dir (or a
+    //    category_lite.prx is already sitting there), keep using that exact path.
+    //  - Otherwise this is a from-scratch install: the whole bundled
+    //    resources/categories_lite folder is copied to <seplugins>/categories_lite/,
+    //    and gclPrxPath points there so the VSH/PLUGINS/EPIplugins entry written
+    //    afterwards uses that path.
+    // Either way the bundled translations folder is installed next to the PRX.
     bool gclEnsurePrxPresent(const std::string& sepluginsDir) {
         std::string seplugins = sepluginsDir;
         if (seplugins.empty()) {
             gclDevice = gclPickDeviceRoot();
             seplugins = gclSepluginsDirForRoot(gclDevice);
         }
+        while (seplugins.size() > 1 && seplugins.back() == '/' && seplugins[seplugins.size()-2] != ':')
+            seplugins.pop_back();
 
-        std::string dst = joinDirFile(seplugins, "category_lite.prx");
+        std::string dst;
+        bool freshInstall = false;
+        if (!gclPrxPath.empty() && !strcasecmp(parentOf(gclPrxPath).c_str(), seplugins.c_str())) {
+            dst = gclPrxPath;
+        } else {
+            const std::string flat = joinDirFile(seplugins, "category_lite.prx");
+            const std::string nested = joinDirFile(joinDirFile(seplugins, "categories_lite"), "category_lite.prx");
+            if (pathExists(flat)) dst = flat;
+            else if (pathExists(nested)) dst = nested;
+            else { dst = nested; freshInstall = true; }
+        }
         const std::string targetRoot = rootPrefix(dst);
-        if (!gclPrxPath.empty()) {
-            if (!strcasecmp(gclPrxPath.c_str(), dst.c_str()) &&
-                pathExists(gclPrxPath) && gclVerifyPrxHeader(gclPrxPath)) {
-                return true;
-            }
+        const std::string dstDir = parentOf(dst);
+
+        if (pathExists(dst) && gclVerifyPrxHeader(dst)) {
+            gclPrxPath = dst;
+            if (!targetRoot.empty()) gclDevice = targetRoot;
+            // Version refresh is gclMaybeUpdatePrx's job; just fill in any missing
+            // translation files for the bundled plugin.
+            if (!gclLegacyMode) gclInstallBundledTranslations(dst, /*overwrite=*/false);
+            return true;
         }
 
-        if (!dirExists(seplugins)) {
-            sceIoMkdir(seplugins.c_str(), 0777);
+        // Check the bundled PRX first so a missing source never leaves an empty
+        // categories_lite folder behind in SEPLUGINS.
+        const std::string src = gclBundledPrxPath();
+        if (!pathExists(src)) {
+            if (!gclPrxPath.empty() && pathExists(gclPrxPath) && gclVerifyPrxHeader(gclPrxPath)) return true;
+            return false;
         }
 
-        // Where we’re copying from (next to your images)
-        std::string baseDir = currentExecBaseDir();
-        std::string src = baseDir + "resources/category_lite.prx";
+        if (!dirExists(seplugins)) sceIoMkdir(seplugins.c_str(), 0777);
+        const bool madeDstDir = !dirExists(dstDir) && sceIoMkdir(dstDir.c_str(), 0777) >= 0;
 
         if (!gclForceCopyFile(src, dst) || !gclVerifyPrxInstall(src, dst)) {
+            if (madeDstDir) sceIoRmdir(dstDir.c_str());  // only removes it if still empty
             // If copy from bundled failed, keep a previously valid installed PRX.
             if (!gclPrxPath.empty() && pathExists(gclPrxPath) && gclVerifyPrxHeader(gclPrxPath)) {
                 return true;
@@ -3488,6 +3660,8 @@ each Category+App folder name.)");
 
         gclPrxPath = dst;   // remember the exact installed path
         if (!targetRoot.empty()) gclDevice = targetRoot;
+        gclInstallBundledTranslations(dst, /*overwrite=*/true);
+        if (freshInstall) gclInstallBundledFolderExtras(dstDir);
         return true;
     }
 
@@ -3497,10 +3671,14 @@ each Category+App folder name.)");
         if (gclPrxPath.empty()) return;
 
         SceIoStat srcSt{}, curSt{};
-        std::string baseDir = currentExecBaseDir();
-        std::string src = baseDir + "resources/category_lite.prx";
+        std::string src = gclBundledPrxPath();
         if (!pathExists(src, &srcSt) || !pathExists(gclPrxPath, &curSt)) return;
-        if (srcSt.st_size == curSt.st_size) return;
+        if (srcSt.st_size == curSt.st_size) {
+            // Already current: make sure the translations folder is there too
+            // (e.g. installed by an app version that predates bundling it).
+            gclInstallBundledTranslations(gclPrxPath, /*overwrite=*/false);
+            return;
+        }
 
         std::string dir = parentOf(gclPrxPath);
         if (dir.empty()) return;
@@ -3524,6 +3702,9 @@ each Category+App folder name.)");
             if (pathExists(tmp)) sceIoRemove(tmp.c_str());
             return;
         }
+
+        // Updated in place: bring the translations folder next to it up to date too.
+        gclInstallBundledTranslations(gclPrxPath, /*overwrite=*/true);
     }
 
     // On non-legacy mode, remove stale v1.8 sidecars when main files are already v1.8-active.
@@ -4134,7 +4315,7 @@ each Category+App folder name.)");
         const bool needsScan = dc.dirty || !hasSnap;   // first time OR explicitly dirtied
 
         if (needsScan) {
-            const char* popText = "Populating...";
+            const char* popText = TR("sc_populating", "Populating...");
             const float popScale = 1.0f;
             const int popPadX = 10;
             const int popPadY = 24;
@@ -4291,7 +4472,8 @@ each Category+App folder name.)");
     }
 
     // Quick overlay used when backing out of screens to avoid abrupt jumps.
-    MessageBox* pushReturningModal(const char* text = "Returning...") {
+    MessageBox* pushReturningModal(const char* text = nullptr) {
+        if (!text) text = TR("sc_returning", "Returning...");
         if (msgBox) { delete msgBox; msgBox = nullptr; }
         const float popScale = 1.0f;
         const int popPadX = 10;
@@ -4383,7 +4565,8 @@ each Category+App folder name.)");
         std::string keepPath = (selectedIndex >= 0 && selectedIndex < (int)workingList.size())
                             ? workingList[selectedIndex].path : std::string();
 
-        const char* returnText = "Returning...";
+        const char* returnText = TR("sc_returning", "Returning...");
+        const char* savingText = TR("sc_saving", "Saving...");
         const float popScale = 1.0f;
         const int popPadX = 10;
         const int popPadY = 24;
@@ -4394,11 +4577,16 @@ each Category+App folder name.)");
         popPanelW -= 6;
         popPanelW -= 27; // 20px narrower than the Returning modal
         if (popPanelW < 40) popPanelW = 40;
+        {
+            // Translated "Saving..." may not fit a box sized from "Returning...".
+            const int minW = (int)(measureTextWidth(popScale, savingText) + popPadX / 2 + 0.5f);
+            if (popPanelW < minW) popPanelW = minW;
+        }
         const int popBottom = 14;
         const int popPanelH = popPadY + popLineH + popBottom - 24;
         const int popWrapTweak = 32;
         const int popForcedPxPerChar = 8;
-        msgBox = new MessageBox("Saving...", nullptr, SCREEN_WIDTH, SCREEN_HEIGHT,
+        msgBox = new MessageBox(savingText, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT,
                                 popScale, 0, "", popPadX, popPadY, popWrapTweak, popForcedPxPerChar,
                                 popPanelW, popPanelH);
         renderOneFrame();
@@ -4434,9 +4622,9 @@ each Category+App folder name.)");
 
         if (!allSaved) {
             markDeviceDirty(currentDevice);
-            msgBox = new MessageBox("Could not save every app's order.\nPlease retry before leaving this list.",
+            msgBox = new MessageBox(TR("sc_order_save_failed", "Could not save every app's order.\nPlease retry before leaving this list."),
                                     okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT,
-                                    0.9f, 15, "OK");
+                                    0.9f, 15, TR("common_ok", "OK"));
             return false;
         }
 
@@ -4476,7 +4664,7 @@ each Category+App folder name.)");
             }
         }
 
-        drawMessage("Order saved", COLOR_GREEN);
+        drawMessage(TR("sc_order_saved", "Order saved"), COLOR_GREEN);
         rememberListOrder();
         sceKernelDelayThread(700 * 1000);
         return true;

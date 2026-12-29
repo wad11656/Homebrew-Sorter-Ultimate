@@ -1,0 +1,22 @@
+Modo Categoría
+Selecciona el tipo de vista para los Juegos/Homebrew.
+Múltiples MS
+Menú Contextual
+Carpetas
+Prefijo Categorías
+Usa el prefijo "CAT_" para reconocer las categorías.
+Ninguno
+Usar prefijo CAT
+Mostrar sin categoría
+Permite ocultar el contenido sin categorizar.
+No
+Solo Memory Stick™
+Solo memoria interna
+Ambos
+Ordenar categorias
+Permite organizar categorias usando CAT_XX o XXhomebrew.
+No
+Sí
+Sin categorizar
+Por categorias
+Carpetas (con medios EBOOT)

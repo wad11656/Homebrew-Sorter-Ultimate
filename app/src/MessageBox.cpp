@@ -6,6 +6,9 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include <cstdint>
+#include <cmath>
+#include "kfe_app_i18n.h"
 
 // ---- time helper ----
 static inline unsigned long long now_us() {
@@ -28,6 +31,10 @@ static void mbDrawRect(int x, int y, int w, int h, unsigned color) {
 }
 
 static void mbDrawTextureScaled(Texture* tex, float x, float y, float h, unsigned color) {
+    // Whole-pixel position: a nearest-filtered sprite at a fractional x/y
+    // samples one texel outside the image, so an icon's edge column showed up
+    // on its other side.
+    x = floorf(x + 0.5f); y = floorf(y + 0.5f);
     if (!tex || !tex->data || tex->width <= 0 || tex->height <= 0 || h <= 0.0f) return;
     const float scale = h / (float)tex->height;
     const float w = (float)tex->width * scale;
@@ -69,18 +76,78 @@ static void mbDrawHFadeLine(int x, int y, int w, int h, unsigned char peakAlpha,
     }
 }
 
+// Decode one UTF-8 character; len gets its byte length (1 for a bad byte).
+static uint32_t mbUtf8Decode(const char* p, size_t& len) {
+    const unsigned char c = (unsigned char)p[0];
+    len = 1;
+    if (c < 0x80) return c;
+    int n = 0; uint32_t cp = 0;
+    if      ((c & 0xE0) == 0xC0) { n = 1; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { n = 2; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { n = 3; cp = c & 0x07; }
+    else return c;
+    for (int k = 1; k <= n; ++k) {
+        const unsigned char cc = (unsigned char)p[k];
+        if ((cc & 0xC0) != 0x80) return c;   // truncated: treat lead byte alone
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    len = (size_t)n + 1;
+    return cp;
+}
+
+// Width in "chars": 2 for CJK, kana, Hangul and full-width forms, else 1.
+static int mbCpUnits(uint32_t cp) {
+    if ((cp >= 0x1100 && cp <= 0x11FF) ||   // Hangul Jamo
+        (cp >= 0x2E80 && cp <= 0x9FFF) ||   // CJK radicals, punctuation, kana, ideographs
+        (cp >= 0xAC00 && cp <= 0xD7AF) ||   // Hangul syllables
+        (cp >= 0xF900 && cp <= 0xFAFF) ||   // CJK compatibility ideographs
+        (cp >= 0xFF00 && cp <= 0xFF60) ||   // full-width forms
+        (cp >= 0xFFE0 && cp <= 0xFFE6))
+        return 2;
+    return 1;
+}
+
+// CJK punctuation that must not start a line.
+static bool mbNoBreakBefore(uint32_t cp) {
+    switch (cp) {
+        case 0x3001: case 0x3002: case 0x300D: case 0x300F: case 0x3011:
+        case 0xFF01: case 0xFF09: case 0xFF0C: case 0xFF0E: case 0xFF1A:
+        case 0xFF1B: case 0xFF1F: case 0x30FC: case 0x2026:
+        case 0x201D: case 0x2019:                                           // ” ’
+        case 0x22EF:                                                        // ⋯ (CJK ellipsis)
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Opening brackets/quotes (and the full-width colon of "例：") must not end a line.
+static bool mbNoBreakAfter(uint32_t cp) {
+    switch (cp) {
+        case 0x300C: case 0x300E: case 0x3010: case 0x3008: case 0x300A:  // 「『【〈《
+        case 0xFF08: case 0x201C: case 0x2018:                              // （ “ ‘
+        case 0xFF1A:                                                        // ：
+            return true;
+        default:
+            return false;
+    }
+}
+
 static void mbCountLinesMaxChars(const char* s, int& outMaxChars, int& outLines) {
     outMaxChars = 0;
     outLines = 1;
     if (!s || !*s) return;
     int cur = 0;
-    for (const char* p = s; *p; ++p) {
+    for (const char* p = s; *p; ) {
         if (*p == '\n') {
             if (cur > outMaxChars) outMaxChars = cur;
             cur = 0;
             ++outLines;
+            ++p;
         } else {
-            ++cur;
+            size_t clen = 1;
+            cur += mbCpUnits(mbUtf8Decode(p, clen));
+            p += clen;
         }
     }
     if (cur > outMaxChars) outMaxChars = cur;
@@ -215,33 +282,126 @@ bool MessageBox::update() {
 
 
 
-// very simple char-based wrapper with a better px/char estimate
+// very simple char-based wrapper with a better px/char estimate.
+// UTF-8 aware: a character is never split, and CJK / Hangul / full-width
+// characters count as two "chars" (they are about twice as wide as Latin
+// letters). Lines may also break between CJK characters, which have no spaces.
+// For plain ASCII text this wraps exactly as the old byte-based version did.
 static void wrapTextByChars(const char* text, int maxCharsPerLine, std::vector<std::string>& outLines) {
     outLines.clear();
     if (!text || !*text) return;
 
     const char* s = text;
     while (*s) {
-        int take = 0, lastSpace = -1;
-        while (s[take] && take < maxCharsPerLine) {
-            if (s[take] == ' ') lastSpace = take;
-            if (s[take] == '\n') { lastSpace = take; break; }
-            ++take;
+        size_t i = 0;
+        int units = 0;
+        long lastBreak = -1;
+        bool lastBreakSpace = false;
+        uint32_t prevCp = 0;
+        bool hitNewline = false;
+        bool overflow = false;
+        while (s[i]) {
+            if (s[i] == '\n') { hitNewline = true; break; }
+            size_t clen = 1;
+            const uint32_t cp = mbUtf8Decode(s + i, clen);
+            const int w = mbCpUnits(cp);
+            if (units + w > maxCharsPerLine) { overflow = true; break; }
+            if (cp == ' ') { lastBreak = (long)i; lastBreakSpace = true; }
+            else if (i > 0 && w == 2 && !mbNoBreakBefore(cp) && !mbNoBreakAfter(prevCp)) { lastBreak = (long)i; lastBreakSpace = false; }
+            units += w;
+            i += clen;
+            prevCp = cp;
         }
-        int cut = take;
-        if (s[cut] == '\n') {
-            // break at newline
-        } else if (take == maxCharsPerLine && lastSpace >= 0) {
-            cut = lastSpace; // wrap at last space
+
+        size_t cut = i;
+        bool skipSpace = false;
+        if (!hitNewline && overflow && lastBreak >= 0) {
+            cut = (size_t)lastBreak;   // wrap at last space / CJK boundary
+            skipSpace = lastBreakSpace;
         }
 
         outLines.emplace_back(std::string(s, s + cut));
 
-        if (s[cut] == '\n')      s += cut + 1;
-        else if (cut == 0)       s += 1;            // force progress on long word
-        else                     s += (cut < take ? cut + 1 : cut);
+        if (hitNewline && cut == i) {
+            s += cut + 1;
+        } else if (cut == 0) {
+            // force progress on a long word (one whole character)
+            size_t clen = 1;
+            mbUtf8Decode(s, clen);
+            s += clen;
+        } else {
+            s += cut + (skipSpace ? 1 : 0);
+        }
 
         while (*s == ' ') ++s;   // trim leading spaces for next line
+    }
+}
+
+static bool mbHasWideChars(const char* s) {
+    if (!s) return false;
+    for (const char* p = s; *p; ) {
+        size_t clen = 1;
+        if (mbCpUnits(mbUtf8Decode(p, clen)) == 2) return true;
+        p += clen;
+    }
+    return false;
+}
+
+// Wrap by real pixel width (for CJK text, where the char-count estimate is
+// too far off). Same break rules as wrapTextByChars. Line 0 is measured at
+// titleScale, later lines at subScale -- the scales render() draws them at.
+static void wrapTextMeasured(intraFont* font, const char* text, float maxW,
+                             float titleScale, float subScale,
+                             std::vector<std::string>& outLines) {
+    outLines.clear();
+    if (!text || !*text || !font) return;
+    char ch[8];
+    const char* s = text;
+    while (*s) {
+        const float scale = outLines.empty() ? titleScale : subScale;
+        intraFontSetStyle(font, scale, 0xFFFFFFFF, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+        size_t i = 0;
+        float used = 0.0f;
+        long lastBreak = -1;
+        bool lastBreakSpace = false;
+        uint32_t prevCp = 0;
+        bool hitNewline = false;
+        bool overflow = false;
+        while (s[i]) {
+            if (s[i] == '\n') { hitNewline = true; break; }
+            size_t clen = 1;
+            const uint32_t cp = mbUtf8Decode(s + i, clen);
+            std::memcpy(ch, s + i, clen);
+            ch[clen] = '\0';
+            const float cw = intraFontMeasureText(font, ch);
+            if (i > 0 && used + cw > maxW) { overflow = true; break; }
+            if (cp == ' ') { lastBreak = (long)i; lastBreakSpace = true; }
+            else if (i > 0 && mbCpUnits(cp) == 2 && !mbNoBreakBefore(cp) && !mbNoBreakAfter(prevCp)) { lastBreak = (long)i; lastBreakSpace = false; }
+            used += cw;
+            i += clen;
+            prevCp = cp;
+        }
+
+        size_t cut = i;
+        bool skipSpace = false;
+        if (!hitNewline && overflow && lastBreak > 0) {
+            cut = (size_t)lastBreak;
+            skipSpace = lastBreakSpace;
+        } else if (!hitNewline && overflow) {
+            // One word wider than the line: never split it mid-word; let it
+            // run to its end (the next space / line break / CJK character).
+            while (s[i] && s[i] != ' ' && s[i] != '\n') {
+                size_t clen = 1;
+                if (mbCpUnits(mbUtf8Decode(s + i, clen)) == 2) break;
+                i += clen;
+            }
+            cut = i;
+            if (s[i] == '\n') hitNewline = true;
+        }
+        outLines.emplace_back(std::string(s, s + cut));
+        if (hitNewline && cut == i) s += cut + 1;
+        else s += cut + (skipSpace ? 1 : 0);
+        while (*s == ' ') ++s;
     }
 }
 
@@ -264,12 +424,42 @@ void MessageBox::render(intraFont* font) {
     const unsigned PROG_BAR_BG    = 0xFF666666;
     const unsigned PROG_BAR_FILL  = 0xFFFFFFFF; // white fill; simple and readable
 
-    mbDrawRect(_x - 1, _y - 1, _w + 2, _h + 2, COLOR_BORDER);
-    mbDrawRect(_x, _y, _w, _h, COLOR_PANEL);
+    // Icon-led lines (the USB warning) never wrap: widen the box, centred,
+    // if one is wider than the panel. Once per text.
+    if (font && _inlineToken && *_inlineToken && _msg && _tokenFitSrc != _msg) {
+        _tokenFitSrc = _msg;
+        _tokenFit = 1.0f;
+        const float sc = (_useSubtitleStyle && _subtitleScale > 0.0f) ? _subtitleScale : _textScale;
+        const std::string tok = std::string(_inlineToken) + " ";
+        int need = 0;
+        float needIcon = 0.0f, needText = 0.0f;
+        for (const char* ls = _msg;;) {
+            const char* le = std::strchr(ls, '\n');
+            const std::string ln = le ? std::string(ls, le) : std::string(ls);
+            if (ln.compare(0, tok.size(), tok) == 0) {
+                float iconH = 12.0f * (sc / 0.7f);
+                if (iconH < 8.0f) iconH = 8.0f;
+                float iconW = 0.0f;
+                if (_inlineIcon && _inlineIcon->data && _inlineIcon->height > 0)
+                    iconW = (float)_inlineIcon->width * (iconH / (float)_inlineIcon->height) + 4.0f;
+                intraFontSetStyle(font, sc, 0xFFFFFFFF, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+                const float tw = intraFontMeasureText(font, ln.c_str() + tok.size());
+                const int w = (int)(iconW + tw + 0.99f) + 2 * _padX;
+                if (w > need) { need = w; needIcon = iconW; needText = tw; }
+            }
+            if (!le) break;
+            ls = le + 1;
+        }
+        if (need > _w) {
+            _w = std::min(need, _screenW - 8);
+            _x = (_screenW - _w) / 2;
+            // Past the screen width: draw those lines smaller instead.
+            const float room = (float)(_w - 2 * _padX) - needIcon;
+            if (need > _w && needText > 0.0f && room > 0.0f) _tokenFit = room / needText;
+        }
+    }
 
     // Content box (respect padding; padY lowers the first line)
-    const int innerX = _x + _padX;
-    const int innerY = _y + _padY;
     const int innerW = _w - 2 * _padX;
 
     // px/char estimate (override if forcedPxPerChar > 0)
@@ -282,8 +472,146 @@ void MessageBox::render(intraFont* font) {
     if (maxChars < 8) maxChars = 8;
 
     // ---- Title / message (existing) ----
+    // Title + subtitle boxes: the first line ("Uncategorized Disabled") is the
+    // title. It stays one line and, when a translation is wider than the
+    // panel, is drawn smaller to fit (_titleFit). The rest wraps as body text.
+    // Lines are worked out once per text/width/scales and cached.
     std::vector<std::string> lines;
-    wrapTextByChars(_msg ? _msg : "", maxChars, lines);
+    const char* msgText = _msg ? _msg : "";
+    const float subScaleW = (_useSubtitleStyle && _subtitleScale > 0.0f) ? _subtitleScale : _textScale;
+    const char* titleNl = _useSubtitleStyle ? std::strchr(msgText, '\n') : nullptr;
+    // Button-less status boxes ("Loading...", "Returning..."): one line per
+    // explicit line of text, never wrapped. A translation wider than the box
+    // widens it (staying centred); only past the screen width does it shrink.
+    const bool statusBox = !_progEnabled && !_icon && !(_animFrames && _animCount > 0) &&
+                           !(_okLabel && *_okLabel) && !_cancelIcon &&
+                           !(_cancelLabel && *_cancelLabel);
+    if (!font) {
+        wrapTextByChars(msgText, maxChars, lines);
+    } else {
+        const float key = _textScale * 1000.0f + subScaleW + (statusBox ? 0.5f : 0.0f);
+        if (_wrapSrcW != innerW || _wrapSrc != msgText || _wrapScaleKey != key) {
+            _wrapLines.clear();
+            _titleFit = 1.0f;
+            _statusFit = 1.0f;
+            const char* body = msgText;
+            if (statusBox) {
+                float widest = 0.0f;
+                const char* ls = msgText;
+                for (;;) {
+                    const char* le = std::strchr(ls, '\n');
+                    _wrapLines.push_back(le ? std::string(ls, le) : std::string(ls));
+                    intraFontSetStyle(font, (_wrapLines.size() == 1) ? _textScale : subScaleW,
+                                      0xFFFFFFFF, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+                    const float w = intraFontMeasureText(font, _wrapLines.back().c_str());
+                    if (w > widest) widest = w;
+                    if (!le) break;
+                    ls = le + 1;
+                }
+                const int margin = 8;                        // each side (English boxes have ~10)
+                const int need = (int)(widest + 0.99f) + margin * 2;
+                if (need > _w) {
+                    _w = std::min(need, _screenW - 8);
+                    _x = (_screenW - _w) / 2;
+                    if (need > _w && widest > 0.0f) _statusFit = (float)(_w - margin * 2) / widest;
+                }
+                body = "";
+            } else if (titleNl) {
+                const std::string title(msgText, titleNl);
+                _wrapLines.push_back(title);
+                intraFontSetStyle(font, _textScale, 0xFFFFFFFF, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+                const float tw = intraFontMeasureText(font, title.c_str());
+                if (tw > (float)innerW && tw > 0.0f) _titleFit = (float)innerW / tw;
+                body = titleNl + 1;
+            }
+            const float firstScale = titleNl ? subScaleW : _textScale;
+            std::vector<std::string> bodyLines;
+            // Lines led by the inline icon token (the USB box's warning) are
+            // always one line -- the panel is sized to them -- so only the
+            // text before them wraps.
+            std::string bodyHead;
+            std::vector<std::string> tokenLines;
+            if (*body && _inlineToken && *_inlineToken) {
+                const std::string marker = std::string("\n") + _inlineToken + " ";
+                const char* at = std::strstr(body, marker.c_str());
+                if (at) {
+                    bodyHead.assign(body, at);
+                    for (const char* ls = at + 1;;) {
+                        const char* le = std::strchr(ls, '\n');
+                        tokenLines.push_back(le ? std::string(ls, le) : std::string(ls));
+                        if (!le) break;
+                        ls = le + 1;
+                    }
+                    body = bodyHead.c_str();
+                }
+            }
+            if (!*body) {
+                // status box: lines already set
+            } else if (mbHasWideChars(body)) {
+                // CJK: the per-char estimate (+ the English-tuned wrap slack)
+                // overruns the panel, so wrap to the real inner width.
+                wrapTextMeasured(font, body, (float)innerW, firstScale, subScaleW, bodyLines);
+            } else {
+                wrapTextByChars(body, maxChars, bodyLines);
+                // The per-char estimate is tuned for English; a longer-worded
+                // translation can overrun the panel. Then wrap by real width.
+                const float tokenW = (_inlineToken && _inlineIcon) ? 18.0f : 0.0f;
+                for (size_t i = 0; i < bodyLines.size(); ++i) {
+                    const float sc = (i == 0) ? firstScale : subScaleW;
+                    intraFontSetStyle(font, sc, 0xFFFFFFFF, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+                    const char* t = bodyLines[i].c_str();
+                    float extra = 0.0f;
+                    if (_inlineToken) {
+                        const size_t tl = std::strlen(_inlineToken);
+                        if (tl && std::strncmp(t, _inlineToken, tl) == 0 && t[tl] == ' ') { t += tl + 1; extra = tokenW; }
+                    }
+                    if (intraFontMeasureText(font, t) + extra > (float)innerW) {
+                        const bool bodyHasToken = _inlineToken && *_inlineToken && std::strstr(body, _inlineToken);
+                        wrapTextMeasured(font, body, (float)innerW - (bodyHasToken ? tokenW : 0.0f), firstScale, subScaleW, bodyLines);
+                        break;
+                    }
+                }
+            }
+            bodyLines.insert(bodyLines.end(), tokenLines.begin(), tokenLines.end());
+            _wrapLines.insert(_wrapLines.end(), bodyLines.begin(), bodyLines.end());
+            _wrapSrc = msgText;
+            _wrapSrcW = innerW;
+            _wrapScaleKey = key;
+        }
+        lines = _wrapLines;
+
+        // Longer translations can wrap to more lines than the box was sized
+        // for: grow it (once, staying centred) instead of dropping lines.
+        const bool hasButton = _icon || (_animFrames && _animCount > 0) || (_okLabel && *_okLabel) ||
+                               _cancelIcon || (_cancelLabel && *_cancelLabel);
+        if (!_grewToFit && hasButton && !_progEnabled && lines.size() > 1) {
+            _grewToFit = true;
+            const int iconH2 = (_animFrames && _animCount > 0 && _animTargetH > 0) ? _animTargetH : _iconTargetH;
+            int lastY = _padY;
+            for (size_t i = 0; i + 1 < lines.size(); ++i) {
+                int lh = (int)(24.0f * ((i == 0) ? _textScale : subScaleW) + 0.5f);
+                if (i == 0 && _useSubtitleStyle) { lh += _subtitleGapAdjust; if (lh < 8) lh = 8; }
+                lastY += lh;
+            }
+            // An icon-led last line (the USB warning) is drawn 5px lower and
+            // reads crowded right on top of the button: give it room.
+            int tokenDrop = 0;
+            if (_inlineToken && *_inlineToken) {
+                const std::string tok = std::string(_inlineToken) + " ";
+                if (lines.back().compare(0, tok.size(), tok) == 0) tokenDrop = 5 + 9;   // same 15px gap as English
+            }
+            const int needH = lastY + tokenDrop + iconH2 + _okBottomPad + 6;
+            if (needH > _h) {
+                _h = std::min(needH, _screenH - 4);
+                _y = (_screenH - _h) / 2;
+            }
+        }
+    }
+
+    mbDrawRect(_x - 1, _y - 1, _w + 2, _h + 2, COLOR_BORDER);
+    mbDrawRect(_x, _y, _w, _h, COLOR_PANEL);
+    const int innerX = _x + _padX;
+    const int innerY = _y + _padY;
 
     int y = innerY + (_progEnabled ? 2 : 0);
     if (font) {
@@ -302,11 +630,42 @@ void MessageBox::render(intraFont* font) {
         const int bottomAreaH = (_progEnabled ? (titleLineH + 16 /*filename*/ + 10 /*gap*/ + 4 /*bar*/) : (iconTargetH + _okBottomPad));
         const int maxY = _y + _h - bottomAreaH - 6;
 
+        // Status boxes ("Loading...", "Saving...", ...): no button, icon or
+        // progress bar -- just text. Center the text block in the panel both
+        // ways, so it sits right whatever the language/text width.
+        const bool statusOnly = !_progEnabled && !_icon && !(_animFrames && _animCount > 0) &&
+                                !(_okLabel && *_okLabel) && !_cancelIcon &&
+                                !(_cancelLabel && *_cancelLabel) && !lines.empty();
+        if (statusOnly) {
+            float blockH = 0.0f;                      // first baseline -> last baseline
+            for (size_t i = 0; i + 1 < lines.size(); ++i) {
+                const bool isTitle = (i == 0);
+                int lh = lineHFor(isTitle ? titleScale : subtitleScale);
+                if (isTitle && _useSubtitleStyle) { lh += _subtitleGapAdjust; if (lh < 8) lh = 8; }
+                blockH += (float)lh;
+            }
+            const float capHalf = 5.5f * titleScale;  // ~half the cap height at this scale
+            float by = (float)_y + (float)_h * 0.5f - blockH * 0.5f + capHalf;
+            const float cx = (float)_x + (float)_w * 0.5f;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                const bool isTitle = (i == 0);
+                const float scale = isTitle ? titleScale : subtitleScale;
+                const float drawScale = scale * _statusFit;
+                intraFontSetStyle(font, drawScale, isTitle ? titleColor : subtitleColor, 0, 0.0f, INTRAFONT_ALIGN_CENTER);
+                intraFontPrint(font, cx, by, lines[i].c_str());
+                int lh = lineHFor(scale);
+                if (isTitle && _useSubtitleStyle) { lh += _subtitleGapAdjust; if (lh < 8) lh = 8; }
+                by += (float)lh;
+            }
+            lines.clear();  // drawn; skip the left-aligned layout below
+        }
+
         for (size_t i = 0; i < lines.size(); ++i) {
             const bool isTitle = (i == 0);
             const float scale = isTitle ? titleScale : subtitleScale;
             const unsigned color = isTitle ? titleColor : subtitleColor;
-            intraFontSetStyle(font, scale, color, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+            const float drawScale = (isTitle && titleNl) ? scale * _titleFit : scale;
+            intraFontSetStyle(font, drawScale, color, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
             const char* raw = lines[i].c_str();
             const char* text = raw;
             bool hadToken = false;
@@ -319,6 +678,8 @@ void MessageBox::render(intraFont* font) {
             }
             float textX = (float)innerX;
             float textY = (float)y;
+            if (hadToken && _tokenFit < 1.0f)
+                intraFontSetStyle(font, drawScale * _tokenFit, color, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
             if (hadToken) {
                 float iconH = 12.0f * (scale / 0.7f);
                 if (iconH < 8.0f) iconH = 8.0f;
@@ -338,7 +699,7 @@ void MessageBox::render(intraFont* font) {
                 const std::string ln(text);
                 for (size_t c = 0; c < ln.size(); ++c) {
                     if (ln[c] != '<' && ln[c] != '>') continue;
-                    intraFontSetStyle(font, scale, color, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
+                    intraFontSetStyle(font, hadToken ? drawScale * _tokenFit : drawScale, color, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
                     const float x0 = textX + intraFontMeasureText(font, ln.substr(0, c).c_str());
                     const float x1 = textX + intraFontMeasureText(font, ln.substr(0, c + 1).c_str());
                     int uw = (int)(x1 - x0 + 0.5f);
@@ -398,6 +759,7 @@ void MessageBox::render(intraFont* font) {
                     else hi = mid;
                 }
                 size_t fit = (lo == 0) ? 0 : (lo - 1);
+                while (fit > 0 && fit < s.size() && (((unsigned char)s[fit]) & 0xC0) == 0x80) --fit;  // whole UTF-8 chars only
                 std::string out = s.substr(0, fit);
                 out += ell;
                 return out;
@@ -474,7 +836,11 @@ void MessageBox::render(intraFont* font) {
         }
         return (float)std::strlen(s) * (fontPx * 0.55f);
     };
-    float okTextW = measureTextW(_okLabel ? _okLabel : "OK");
+    // The default label ("OK", from MessageBox.h or passed literally) is
+    // translated here; any other label is drawn as given.
+    const char* okLabel = (_okLabel && std::strcmp(_okLabel, "OK") == 0)
+                        ? TR("common_ok", "OK") : _okLabel;
+    float okTextW = measureTextW(okLabel ? okLabel : TR("common_ok", "OK"));
     float gap = 6.0f;
     float groupGap = 12.0f;
 
@@ -514,7 +880,7 @@ void MessageBox::render(intraFont* font) {
             sceGuTexFilter(GU_NEAREST, GU_NEAREST);
             sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 
-            float ix0 = okStartX;
+            float ix0 = floorf(okStartX + 0.5f);    // whole pixel
             float ix1 = ix0 + drawW;
 
             struct V { float u, v; unsigned color; float x, y, z; };
@@ -532,17 +898,17 @@ void MessageBox::render(intraFont* font) {
 
             sceGuDisable(GU_TEXTURE_2D);
 
-            if (font && _okLabel && *_okLabel) {
+            if (font && okLabel && *okLabel) {
                 intraFontSetStyle(font, okScale, _okColor, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
                 float okX = ix1 + gap + _okTextOffsetX;
                 float okY = textBaseline + _okTextOffsetY;
-                intraFontPrint(font, okX, okY, _okLabel ? _okLabel : "OK");
+                intraFontPrint(font, okX, okY, okLabel);
             }
-        } else if (font && _okLabel && *_okLabel) {
+        } else if (font && okLabel && *okLabel) {
             intraFontSetStyle(font, okScale, _okColor, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
             float okX = okStartX + _okTextOffsetX;
             float okY = textBaseline + _okTextOffsetY;
-            intraFontPrint(font, okX, okY, _okLabel ? _okLabel : "OK");
+            intraFontPrint(font, okX, okY, okLabel);
         }
     }
 
@@ -557,7 +923,7 @@ void MessageBox::render(intraFont* font) {
             sceGuTexFilter(GU_NEAREST, GU_NEAREST);
             sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 
-            float ix0 = cancelStartX;
+            float ix0 = floorf(cancelStartX + 0.5f);
             float ix1 = ix0 + cancelDrawW;
 
             struct V { float u, v; unsigned color; float x, y, z; };

@@ -1,0 +1,22 @@
+Mode catégorie
+Sélectionne le mode d'affichage des jeux/homebrews.
+Multi MS
+Menu contextuel
+Dossiers
+Préfixe catégorie
+Utilise le préfixe "CAT_" pour reconnaître les catégories.
+Aucun
+Préfixe CAT
+Afficher non classés
+Permet de masquer le contenu non classé.
+Non
+Memory Stick™ seul
+Mémoire interne seule
+Les deux
+Trier catégories
+Permet de trier les catégories avec CAT_XX ou XXhomebrew.
+Non
+Oui
+Non classé
+Par catégorie
+Dossiers (avec médias EBOOT)

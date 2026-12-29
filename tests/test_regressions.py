@@ -38,6 +38,8 @@ class StateRegressions(unittest.TestCase):
 #include <set>
 #include <string>
 #include <vector>
+#define TR(key, english) (english)  // translation stub: English text
+#define trText(key, english) (english)
 static std::set<std::string> dirs;
 static bool failRename = false, failMerge = false;
 static int merges = 0;
@@ -90,6 +92,8 @@ int main() {
 #include <cstring>
 #include <string>
 #include <vector>
+#define TR(key, english) (english)  // translation stub: English text
+#define trText(key, english) (english)
 struct Texture { void* data; int width; int height; };
 struct MBAnimFrame { Texture* tex; uint32_t delayMs; };
 static unsigned long long clockUs = 100;
@@ -211,6 +215,8 @@ int main() {
 #include <cstring>
 #include <string>
 #include <vector>
+#define TR(key, english) (english)  // translation stub: English text
+#define trText(key, english) (english)
 static const char* kCatSettingsLabel = "Settings";
 static const int SCREEN_WIDTH = 480, SCREEN_HEIGHT = 272;
 struct SceCtrlData { unsigned Buttons = 0; };
@@ -219,7 +225,7 @@ struct MessageBox {};
 struct FileOpsItem { const char* name; bool disabled; };
 struct FileOpsMenu {
     FileOpsMenu(const char*, const std::vector<FileOpsItem>& items, int, int, int, int, int = 0) {
-        assert(items.size() == 3); // All exits offer Save, Discard and Cancel.
+        assert(items.size() == 2); // Save and Discard; Circle (Close) cancels.
     }
     void primeButtons(unsigned) {}
 };
@@ -270,9 +276,9 @@ int main() {
     assert(h.fileMenu && h.exits == 0);
     h.choose(-1); // Circle cancels the exit, retaining order and selection.
     assert(!h.fileMenu && h.exits == 0 && h.entryPaths[0] == "b");
-    h.requestOrderExit(Harness::OE_Content); h.choose(2); // Explicit Cancel.
+    h.requestOrderExit(Harness::OE_Content); h.choose(-1); // Close again.
     assert(h.exits == 0 && h.saves == 0);
-    h.requestOrderExit(Harness::OE_Move); assert(h.fileMenu); h.choose(2);
+    h.requestOrderExit(Harness::OE_Move); assert(h.fileMenu); h.choose(-1);
     assert(h.exits == 0); // Entering another device/category picker also protects edits.
 
     h.requestOrderExit(Harness::OE_Content); h.saveSucceeds = false; h.choose(0);

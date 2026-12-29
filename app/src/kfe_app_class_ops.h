@@ -57,6 +57,20 @@
         if (scrollOffset < 0) scrollOffset = 0;
     }
 
+    // Width for a one-line status overlay whose size was hand-tuned for its
+    // English text: grows by however much wider the translated text renders, so
+    // it does not wrap onto a second line the fixed height can't show. English
+    // (shown == english) keeps its exact original width.
+    int trStatusPanelW(int englishPanelW, float scale, const char* english, const char* shown) {
+        if (!english || !shown || strcmp(english, shown) == 0) return englishPanelW;
+        int w = englishPanelW;
+        const float extra = measureTextWidth(scale, shown) - measureTextWidth(scale, english);
+        if (extra > 0.0f) w += (int)(extra + 0.5f);
+        const int maxW = SCREEN_WIDTH - 20;
+        if (w > maxW) w = (englishPanelW > maxW) ? englishPanelW : maxW;
+        return w;
+    }
+
     // Returns the extracted/cached game title for a given source path,
     // preferring the pre-op snapshot so titles stay stable across the op.
     // Returns "" if no title is known.
@@ -112,8 +126,8 @@
                 if (haveFree) {
                     static const uint64_t HEADROOM = (4ull << 20);
                     if (freeBytes + HEADROOM < need) {
-                        MessageBox mb("Not enough free space on destination.\n\nCopy requires more space than available.",
-                                    nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 0.9f, 0, "OK", 16, 18, 8, 14);
+                        MessageBox mb(TR("ops_no_space_copy", "Not enough free space on destination.\n\nCopy requires more space than available."),
+                                    nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 0.9f, 0, TR("common_ok", "OK"), 16, 18, 8, 14);
                         while (mb.update()) mb.render(font);
                         logClose(); return;
                     }
@@ -121,7 +135,7 @@
             }
         }
 
-        msgBox = new MessageBox("Copying...", nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
+        msgBox = new MessageBox(TR("ops_copying", "Copying..."), nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
         renderOneFrame();
 
         KfeFileOps::resetCriticalGuardFailure();
@@ -244,22 +258,23 @@
         opDestDevice.clear(); opDestCategory.clear();
         if (lowMemMode) clearPreOpSnapshotState();
 
-        char res[64];
+        char res[160];
         if (canceledCritical) {
+            const std::string errText = std::string(TR("common_error", "Error")) + "\n" +
+                TR("ops_copy_critical_failed", "The copy operation failed to move all files to the destination directory.");
             MessageBox mb(
-                "Error\n"
-                "The copy operation failed to move all files to the destination directory.",
-                okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
+                errText.c_str(),
+                okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_ok", "OK"),
                 10, 18, 82, 9, 340, 95, PSP_CTRL_CROSS);
             while (mb.update()) mb.render(font);
         } else if (failCount == 0) {
-            snprintf(res, sizeof(res), "Copied %d item(s)", okCount);
+            snprintf(res, sizeof(res), TR("ops_copied_n", "Copied %d item(s)"), okCount);
             drawMessage(res, COLOR_GREEN);
         } else if (okCount == 0) {
-            snprintf(res, sizeof(res), "Copy failed (%d)", failCount);
+            snprintf(res, sizeof(res), TR("ops_copy_failed_n", "Copy failed (%d)"), failCount);
             drawMessage(res, COLOR_RED);
         } else {
-            snprintf(res, sizeof(res), "Copied %d, failed %d", okCount, failCount);
+            snprintf(res, sizeof(res), TR("ops_copied_n_failed_n", "Copied %d, failed %d"), okCount, failCount);
             drawMessage(res, COLOR_YELLOW);
         }
         if (!canceledCritical) sceKernelDelayThread(800*1000);
@@ -323,7 +338,7 @@
         opDestCategory.clear();
 
         if (showRoots || !(view == View_AllFlat || view == View_CategoryContents)) {
-            msgBox = new MessageBox("Open a file list to use file operations.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+            msgBox = new MessageBox(TR("ops_open_file_list_first", "Open a file list to use file operations."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
             actionMode = AM_None;
             return;
         }
@@ -339,7 +354,7 @@
             opSrcCount = (int)opSrcPaths.size();
         } else {
             if (selectedIndex < 0 || selectedIndex >= (int)workingList.size()) {
-                msgBox = new MessageBox("No item selected.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                msgBox = new MessageBox(TR("ops_no_item_selected", "No item selected."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                 actionMode = AM_None;
                 return;
             }
@@ -364,8 +379,8 @@
         if (mode == AM_Move || mode == AM_Copy) {
             // Move on single-device contexts still requires categories for a meaningful destination.
             if (mode == AM_Move && !gclOn && !goMs0Mode) {
-                msgBox = new MessageBox("Game Categories must be enabled on this device.", okIconTexture,
-                                        SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                msgBox = new MessageBox(TR("ops_gcl_must_be_enabled", "Game Categories must be enabled on this device."), okIconTexture,
+                                        SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                 actionMode = AM_None;
                 return;
             }
@@ -391,11 +406,14 @@
                 const int popForcedPxPerChar = 8;
                 const int renamePanelW = popPanelW - 4;
                 const int renamePanelH = popPanelH - 4;
-                msgBox = new MessageBox("Calculating free space...", nullptr,
+                const char* calcText = TR("ops_calculating_free_space", "Calculating free space...");
+                msgBox = new MessageBox(calcText, nullptr,
                                         SCREEN_WIDTH, SCREEN_HEIGHT,
                                         popScale, 0, "", popPadX, popPadY,
                                         popWrapTweak, popForcedPxPerChar,
-                                        renamePanelW + 135, renamePanelH);
+                                        trStatusPanelW(renamePanelW + 135, popScale,
+                                                       "Calculating free space...", calcText),
+                                        renamePanelH);
                 renderOneFrame();
 
                 buildRootRows();  // (will probe free space as needed)
@@ -404,7 +422,7 @@
                 delete msgBox; msgBox = nullptr;
             } else {
                 if (!hasSameDeviceMoveCopyDestinationForCurrentSelection()) {
-                    msgBox = new MessageBox("Needs categories on this device.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                    msgBox = new MessageBox(TR("ops_needs_categories", "Needs categories on this device."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                     actionMode = AM_None;
                     return;
                 }
@@ -447,16 +465,18 @@
 
     void showConfirmAndRun() {
         const int count = (int)opSrcPaths.size();
-        const char* verb = (actionMode == AM_Copy) ? "Copy" : "Move";
+        const bool isCopy = (actionMode == AM_Copy);
         const char* title = (count == 1)
-            ? ((actionMode == AM_Copy) ? "Copy App" : "Move App")
-            : ((actionMode == AM_Copy) ? "Copy Apps" : "Move Apps");
-        char subtitle[96];
-        snprintf(subtitle, sizeof(subtitle),
-                 "%s %d %s?", verb, count, (count == 1) ? "app" : "apps");
+            ? (isCopy ? TR("ops_copy_app_title", "Copy App")  : TR("ops_move_app_title", "Move App"))
+            : (isCopy ? TR("ops_copy_apps_title", "Copy Apps") : TR("ops_move_apps_title", "Move Apps"));
+        const char* subFmt = (count == 1)
+            ? (isCopy ? TR("ops_copy_n_app_q", "Copy %d app?")  : TR("ops_move_n_app_q", "Move %d app?"))
+            : (isCopy ? TR("ops_copy_n_apps_q", "Copy %d apps?") : TR("ops_move_n_apps_q", "Move %d apps?"));
+        char subtitle[160];
+        snprintf(subtitle, sizeof(subtitle), subFmt, count);
         msgBoxOwnedText = std::string(title) + "\n" + subtitle;
         msgBox = new MessageBox(msgBoxOwnedText.c_str(), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT,
-                                0.9f, 15, "Confirm",
+                                0.9f, 15, TR("in_confirm", "Confirm"),
                                 10, 18, 82, 9,
                                 240, 75);
         msgBox->setOkAlignLeft(true);
@@ -465,7 +485,7 @@
         msgBox->setOkTextOffset(-2, -1);
         msgBox->setSubtitleStyle(0.7f, 0xFFBBBBBB);
         msgBox->setSubtitleGapAdjust(-6);
-        msgBox->setCancel(circleIconTexture, "Cancel", PSP_CTRL_CIRCLE);
+        msgBox->setCancel(circleIconTexture, TR("common_cancel", "Cancel"), PSP_CTRL_CIRCLE);
         opPhase = OP_Confirm;
     }
 
@@ -502,9 +522,9 @@
                         logf("preflight(cached): need=%llu free=%llu on %s",
                             (unsigned long long)need, (unsigned long long)freeBytes, canonicalDev(destDevFull.c_str()));
                         if (freeBytes + HEADROOM < need) {
-                            MessageBox mb("Not enough free space on destination.\n\n"
-                                        "Move requires more space than available.",
-                                        nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 0.9f, 0, "OK", 16, 18, 8, 14);
+                            MessageBox mb(TR("ops_no_space_move", "Not enough free space on destination.\n\n"
+                                        "Move requires more space than available."),
+                                        nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 0.9f, 0, TR("common_ok", "OK"), 16, 18, 8, 14);
                             while (mb.update()) mb.render(font);
                             logClose();
                             return; // abort move
@@ -519,7 +539,7 @@
 
 
 
-        msgBox = new MessageBox("Moving...", nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
+        msgBox = new MessageBox(TR("ops_moving", "Moving..."), nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
         renderOneFrame();
 
         KfeFileOps::resetCriticalGuardFailure();
@@ -691,14 +711,13 @@
         if (lowMemMode) clearPreOpSnapshotState();
 
         // Toast
-        char res[64];
+        char res[160];
         if (canceledCritical) {
-            snprintf(res, sizeof(res), "Move canceled: critical file missing");
-            drawMessage(res, COLOR_RED);
+            drawMessage(TR("ops_move_canceled_critical", "Move canceled: critical file missing"), COLOR_RED);
         } else {
-            if (failCount == 0)      snprintf(res, sizeof(res), "Moved %d item(s)", okCount);
-            else if (okCount == 0)   snprintf(res, sizeof(res), "Move failed (%d)", failCount);
-            else                     snprintf(res, sizeof(res), "Moved %d, failed %d", okCount, failCount);
+            if (failCount == 0)      snprintf(res, sizeof(res), TR("ops_moved_n", "Moved %d item(s)"), okCount);
+            else if (okCount == 0)   snprintf(res, sizeof(res), TR("ops_move_failed_n", "Move failed (%d)"), failCount);
+            else                     snprintf(res, sizeof(res), TR("ops_moved_n_failed_n", "Moved %d, failed %d"), okCount, failCount);
             drawMessage(res, (failCount ? (okCount ? COLOR_YELLOW : COLOR_RED) : COLOR_GREEN));
         }
         sceKernelDelayThread(800 * 1000);
@@ -715,6 +734,7 @@ public:
         if (font) intraFontUnload(font);
         if (fontJpn) intraFontUnload(fontJpn);
         if (fontKr) intraFontUnload(fontKr);
+        if (fontChn) intraFontUnload(fontChn);
         freeSelectionIcon();
         freeCategoryIcon();
         if (placeholderIconTexture) { texFree(placeholderIconTexture); placeholderIconTexture = nullptr; }
@@ -734,6 +754,7 @@ public:
         if (catFolderIconGray) { texFree(catFolderIconGray); catFolderIconGray = nullptr; }
         if (catSettingsIcon) { texFree(catSettingsIcon); catSettingsIcon = nullptr; }
         if (blacklistIcon) { texFree(blacklistIcon); blacklistIcon = nullptr; }
+        if (compactIcon) { texFree(compactIcon); compactIcon = nullptr; }
         if (lIconTexture) { texFree(lIconTexture); lIconTexture = nullptr; }
         if (rIconTexture) { texFree(rIconTexture); rIconTexture = nullptr; }
         if (ps1IconTexture) { texFree(ps1IconTexture); ps1IconTexture = nullptr; }
@@ -787,14 +808,38 @@ public:
         sceDisplayWaitVblankStart(); sceGuDisplay(GU_TRUE);
 
         intraFontInit();
-        font = intraFontLoad("flash0:/font/ltn0.pgf", INTRAFONT_CACHE_MED | INTRAFONT_STRING_UTF8);
-        fontJpn = intraFontLoad("flash0:/font/jpn0.pgf", INTRAFONT_CACHE_MED | INTRAFONT_STRING_UTF8);
-        fontKr  = intraFontLoad("flash0:/font/kr0.pgf", INTRAFONT_CACHE_MED | INTRAFONT_STRING_UTF8);
+        // ltn0 also draws Cyrillic and every accented Latin letter. Russian UI
+        // text (~66 Cyrillic letters + Latin + digits/punctuation) overflows the
+        // default 256x256 cache (~100 glyphs) and glyphs visibly swap/flicker,
+        // so always use the 512x512 cache (+96 KB).
+        font = intraFontLoad("flash0:/font/ltn0.pgf", INTRAFONT_CACHE_LARGE | INTRAFONT_STRING_UTF8);
+        // A CJK UI puts a few hundred different CJK glyphs on screen. The default
+        // 256x256 glyph cache (~100 chars) then thrashes every frame: characters
+        // visibly swap/flicker and frames get slow enough to miss button presses.
+        // 512x512 holds ~4x as many glyphs (128 KB per font).
+        const int uiLang = kfei18n::languageId();
+        const bool cjkUi = uiLang == PSP_SYSTEMPARAM_LANGUAGE_JAPANESE ||
+                           uiLang == PSP_SYSTEMPARAM_LANGUAGE_KOREAN ||
+                           uiLang == PSP_SYSTEMPARAM_LANGUAGE_CHINESE_TRADITIONAL ||
+                           uiLang == PSP_SYSTEMPARAM_LANGUAGE_CHINESE_SIMPLIFIED;
+        const unsigned cjkCache = cjkUi ? INTRAFONT_CACHE_LARGE : INTRAFONT_CACHE_MED;
+        fontJpn = intraFontLoad("flash0:/font/jpn0.pgf", cjkCache | INTRAFONT_STRING_UTF8);
+        fontKr  = intraFontLoad("flash0:/font/kr0.pgf", cjkCache | INTRAFONT_STRING_UTF8);
+        // Simplified Chinese glyphs that jpn0/kr0 lack. Only worth the memory
+        // when the UI itself is in Chinese.
+        {
+            const int lang = kfei18n::languageId();
+            if (lang == PSP_SYSTEMPARAM_LANGUAGE_CHINESE_TRADITIONAL ||
+                lang == PSP_SYSTEMPARAM_LANGUAGE_CHINESE_SIMPLIFIED) {
+                fontChn = intraFontLoad("flash0:/font/gb3s1518.bwfon", INTRAFONT_CACHE_LARGE | INTRAFONT_STRING_UTF8);
+            }
+        }
         if (!font) pspDebugScreenInit();
 
-        // Chain fonts for automatic fallback: Latin → Japanese → Korean
+        // Chain fonts for automatic fallback: Latin → Japanese → Korean → Chinese
         if (font && fontJpn) intraFontSetAltFont(font, fontJpn);
         if (fontJpn && fontKr) intraFontSetAltFont(fontJpn, fontKr);
+        if (fontKr && fontChn) intraFontSetAltFont(fontKr, fontChn);
 
         // Prime font cache by rendering dummy text to eliminate artifacting
         if (font) {

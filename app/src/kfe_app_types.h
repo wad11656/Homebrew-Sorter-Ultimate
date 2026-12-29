@@ -567,11 +567,12 @@ static const char* kCatSettingsLabel = "Game Categories Settings";
 
 static const char* rootDisplayName(const char* r) {
     if (!r) return "";
-    if (!strcmp(r, "__USB_MODE__"))     return "USB Mode";
-    if (!strcmp(r, "__GCL_TOGGLE__"))   return "Game Categories:";
-    if (!strcmp(r, "__GCL_SETTINGS__")) return kCatSettingsLabel;
-    if (!strcmp(r, "ms0:/"))            return "ms0:/ (Memory Stick)";
-    if (!strcmp(r, "ef0:/"))            return "ef0:/ (System Storage)";
+    // Display text only: the sentinel row names (r) stay English for the logic.
+    if (!strcmp(r, "__USB_MODE__"))     return TR("ty_usb_mode", "USB Mode");
+    if (!strcmp(r, "__GCL_TOGGLE__"))   return TR("ty_game_categories_colon", "Game Categories:");
+    if (!strcmp(r, "__GCL_SETTINGS__")) return TR("ty_game_categories_settings", "Game Categories Settings");
+    if (!strcmp(r, "ms0:/"))            return TR("ty_root_ms0", "ms0:/ (Memory Stick)");
+    if (!strcmp(r, "ef0:/"))            return TR("ty_root_ef0", "ef0:/ (System Storage)");
     return r;
 }
 
@@ -1325,7 +1326,7 @@ static std::string currentHomeAnimCredit() {
         }
         return basenameOf(gHomeAnimEntries[gHomeAnimIndex].dir);
     }
-    return std::string("Unknown");
+    return std::string(TR("ty_unknown", "Unknown"));
 }
 
 // Dominant icon color calc (unchanged)
@@ -2254,6 +2255,130 @@ static void reloadHomeAnimationsForExec() {
     // Fallback: leave entries as-is so UI stays in "Loading..." state.
 }
 
+// -------- Word wrap for modal text (UTF-8 aware) --------
+// Breaks at spaces and '\n'. Translated text may be CJK, which has no spaces, so
+// each CJK / kana / Hangul / full-width character is also a break point (and is
+// joined to its neighbours without a space); closing punctuation stays with the
+// character before it. Plain ASCII text wraps exactly as the old space-only code.
+static uint32_t kfeUiUtf8Decode(const char* p, size_t& len) {
+    const unsigned char c = (unsigned char)p[0];
+    len = 1;
+    if (c < 0x80) return c;
+    int n = 0; uint32_t cp = 0;
+    if      ((c & 0xE0) == 0xC0) { n = 1; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { n = 2; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { n = 3; cp = c & 0x07; }
+    else return c;
+    for (int k = 1; k <= n; ++k) {
+        const unsigned char cc = (unsigned char)p[k];
+        if ((cc & 0xC0) != 0x80) return c;
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    len = (size_t)n + 1;
+    return cp;
+}
+static bool kfeUiIsWideCp(uint32_t cp) {
+    return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x2E80 && cp <= 0x9FFF) ||
+           (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+           (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6);
+}
+static bool kfeUiNoBreakBefore(uint32_t cp) {
+    switch (cp) {
+        case 0x3001: case 0x3002: case 0x300D: case 0x300F: case 0x3011:
+        case 0xFF01: case 0xFF09: case 0xFF0C: case 0xFF0E: case 0xFF1A:
+        case 0xFF1B: case 0xFF1F: case 0x30FC: case 0x2026:
+        case 0x201D: case 0x2019:                                           // ” ’
+        case 0x22EF:                                                        // ⋯ (CJK ellipsis)
+            return true;
+        default:
+            return false;
+    }
+}
+// Opening brackets/quotes (and the full-width colon of "例：") must not end a
+// line: they stay with whatever follows.
+static bool kfeUiNoBreakAfter(uint32_t cp) {
+    switch (cp) {
+        case 0x300C: case 0x300E: case 0x3010: case 0x3008: case 0x300A:  // 「『【〈《
+        case 0xFF08: case 0x201C: case 0x2018:                              // （ “ ‘
+        case 0xFF1A:                                                        // ：
+            return true;
+        default:
+            return false;
+    }
+}
+static float kfeUiMeasureText(intraFont* font, float size, const char* s) {
+    if (!s) return 0.0f;
+    if (!font) return (float)(strlen(s) * 8) * size;
+    intraFontSetStyle(font, size, COLOR_WHITE, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+    return intraFontMeasureText(font, s);
+}
+static void kfeWrapUiText(intraFont* font, float size, const char* text, int maxW,
+                          std::vector<std::string>& out) {
+    out.clear();
+    if (!text || !*text) return;
+    const char* p = text;
+    std::string line;
+    while (*p) {
+        if (*p == '\n') {
+            out.push_back(line);
+            line.clear();
+            ++p;
+            continue;
+        }
+        while (*p == ' ') ++p;
+        if (!*p) break;
+        const char* start = p;
+        size_t clen = 1;
+        for (;;) {
+            uint32_t lastCp = 0;
+            const uint32_t first = kfeUiUtf8Decode(p, clen);
+            if (kfeUiIsWideCp(first)) {
+                lastCp = first;
+                p += clen;                   // a wide character is a word by itself
+            } else {
+                while (*p && *p != ' ' && *p != '\n') {
+                    const uint32_t cp = kfeUiUtf8Decode(p, clen);
+                    if (kfeUiIsWideCp(cp)) break;
+                    lastCp = cp;
+                    p += clen;
+                }
+            }
+            while (*p && *p != ' ' && *p != '\n') {
+                const uint32_t cp = kfeUiUtf8Decode(p, clen);
+                if (!kfeUiNoBreakBefore(cp)) break;
+                lastCp = cp;
+                p += clen;                   // keep closing punctuation attached
+            }
+            // An opening bracket ends the unit: pull in what follows it.
+            if (*p && *p != ' ' && *p != '\n' && kfeUiNoBreakAfter(lastCp)) continue;
+            break;
+        }
+        std::string word(start, p);
+        // Glued to the previous word when nothing separated them (a CJK boundary).
+        const bool glue = (start > text && start[-1] != ' ' && start[-1] != '\n');
+
+        std::string candidate = line.empty() ? word : (line + (glue ? "" : " ") + word);
+        float w = kfeUiMeasureText(font, size, candidate.c_str());
+        // Hanging punctuation: a full-width closing mark (」。、 etc.) at the end of
+        // a line is half blank, so only its inked half has to fit.
+        if (w > (float)maxW && !candidate.empty()) {
+            size_t lastPos = candidate.size() - 1;
+            while (lastPos > 0 && (((unsigned char)candidate[lastPos]) & 0xC0) == 0x80) --lastPos;
+            size_t lastLen = 1;
+            const uint32_t lastCp = kfeUiUtf8Decode(candidate.c_str() + lastPos, lastLen);
+            if (kfeUiIsWideCp(lastCp) && kfeUiNoBreakBefore(lastCp))
+                w -= kfeUiMeasureText(font, size, candidate.c_str() + lastPos) * 0.5f;
+        }
+        if (w <= (float)maxW || line.empty()) {
+            line = candidate;
+        } else {
+            out.push_back(line);
+            line = word;
+        }
+    }
+    if (!line.empty()) out.push_back(line);
+}
+
 // -------- Simple File Ops Menu (modal) --------
 struct FileOpsItem { const char* label; bool disabled; };
 
@@ -2301,6 +2426,7 @@ public:
         const unsigned COLOR_PANEL  = 0xD0303030;
         const unsigned COLOR_BORDER = 0xFFFFFFFF;
         const unsigned COLOR_GLOW   = 0x80FFFFFF;
+        if (font && !_fitDone) _fit(font);
         _rect(_x-1, _y-1, _w+2, _h+2, COLOR_BORDER);
         _rect(_x,   _y,   _w,   _h,   COLOR_PANEL);
 
@@ -2309,8 +2435,8 @@ public:
             const int titleOffsetY = 2;
             const int controlsOffsetY = 0;
             const int padX = 10;
-            const float titleScale = 0.9f;
-            const float itemScale  = 0.8f;
+            const float titleScale = 0.9f * _titleFit;
+            const float itemScale  = 0.8f * _itemFit;
 
             // Title
             const int titleY = _y + 12 + textOffsetY + titleOffsetY;
@@ -2342,14 +2468,15 @@ public:
             float cx = (float)(_x + padX);
             _drawTextureScaled(okIconTexture, cx, controlsY - 11.0f, iconH, 0xFFFFFFFF);
             cx += iconH + 6.0f;
-            intraFontSetStyle(font, 0.7f, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
-            const char* selectLabel = "Select";
+            const float ctrlScale = 0.7f * _ctrlFit;
+            intraFontSetStyle(font, ctrlScale, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+            const char* selectLabel = TR("common_select", "Select");
             intraFontPrint(font, cx - 2.0f, controlsTextY, selectLabel);
-            cx += _measureText(font, 0.7f, selectLabel) + 12.0f;
+            cx += _measureText(font, ctrlScale, selectLabel) + 12.0f;
             _drawTextureScaled(circleIconTexture, cx, controlsY - 11.0f, iconH, 0xFFFFFFFF);
             cx += iconH + 6.0f;
-            intraFontSetStyle(font, 0.7f, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
-            intraFontPrint(font, cx - 2.0f, controlsTextY, "Close");
+            intraFontSetStyle(font, ctrlScale, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+            intraFontPrint(font, cx - 2.0f, controlsTextY, TR("common_close", "Close"));
         }
     }
 
@@ -2379,6 +2506,10 @@ private:
         return intraFontMeasureText(font, s);
     }
     static void _drawTextureScaled(Texture* t, float x, float y, float targetH, unsigned color) {
+        // Whole-pixel position: a nearest-filtered sprite at a fractional x/y
+        // samples one texel outside the image, so an icon's edge column showed up
+        // on its other side.
+        x = floorf(x + 0.5f); y = floorf(y + 0.5f);
         if (!t || !t->data || targetH <= 0.0f) return;
         const int w = t->width;
         const int h = t->height;
@@ -2438,9 +2569,39 @@ private:
         }
     }
 
+    // Once per menu: widen (centered) so the title, every item and the
+    // controls row fit; past the screen width, shrink the offending text.
+    void _fit(intraFont* font) {
+        _fitDone = true;
+        const float padX = 10.0f, margin = 8.0f;
+        const float titleW = _measureText(font, 0.9f, _title.c_str()) + padX * 2.0f;
+        float itemsW = 0.0f;
+        for (const auto& it : _items) {
+            float w = _measureText(font, 0.8f, it.label) + 1.0f;
+            if (w > itemsW) itemsW = w;
+        }
+        itemsW += 16.0f + padX;
+        const float ctrlW = padX + (15.0f + 6.0f - 2.0f) + _measureText(font, 0.7f, TR("common_select", "Select"))
+                          + 12.0f + (15.0f + 6.0f - 2.0f) + _measureText(font, 0.7f, TR("common_close", "Close")) + padX;
+        float need = titleW;
+        if (itemsW > need) need = itemsW;
+        if (ctrlW > need) need = ctrlW;
+        const float maxW = (float)_screenW - margin * 2.0f;
+        if (need > (float)_w) {
+            _w = (int)(need < maxW ? need + 0.999f : maxW);
+            _x = (_screenW - _w) / 2;
+        }
+        const float avail = (float)_w;
+        if (titleW > avail) _titleFit = (avail - padX * 2.0f) / (titleW - padX * 2.0f);
+        if (itemsW > avail) _itemFit  = (avail - 16.0f - padX) / (itemsW - 16.0f - padX);
+        if (ctrlW  > avail) _ctrlFit  = avail / ctrlW;
+    }
+
     std::string _title;
     std::vector<FileOpsItem> _items;
     int _screenW{}, _screenH{};
+    bool _fitDone = false;
+    float _titleFit = 1.0f, _itemFit = 1.0f, _ctrlFit = 1.0f;
     int _spacingReduction = 0;
     int _x{}, _y{}, _w{}, _h{};
     int _sel = 0;
@@ -2534,8 +2695,34 @@ public:
         const float iconTextGap = 6.0f;   // app list uses 4; a touch more room here
         const float lineH       = 18.0f;
 
-        static const char* kSubtitle =
-            "Re-order the app groupings below to sort the groups of alphabetized apps in the defined order.";
+        const char* kSubtitle =
+            TR("ty_grouped_alpha_desc", "Re-order the app groupings below to sort the groups of alphabetized apps in the defined order.");
+        const char* kTitle      = TR("ty_grouped_alphabetize", "Grouped Alphabetize");
+        const char* kPickLabel  = TR("ty_pick_up_drop", "Pick Up/Drop");
+        const char* kAlphaLabel = TR("ty_alphabetize", "Alphabetize");
+        const char* kCloseLabel = TR("common_close", "Close");
+
+        // Related text shares one size: the smallest "|0.9" multiplier in its
+        // group (translation files) applies to the whole group.
+        KfeTextScaleBypass groupSizes;
+        float rowsMin = 1.0f;
+        for (const auto& r : _rows) rowsMin = std::min(rowsMin, kfeTextScaleFor(r.label));
+        const float rowTextScale  = rowScale * rowsMin;
+        const float keyTextScale  = 0.7f * kfeTextScaleMin({kPickLabel, kAlphaLabel, kCloseLabel});
+        const float titleTextScale = titleScale * kfeTextScaleFor(kTitle);
+        const float descTextScale = descScale * kfeTextScaleFor(kSubtitle);
+
+        const float kSepPad  = 2.0f;   // around the "/" between the two icons
+        auto sepWidth = [&](const GroupedAlphaRow& r)->float {
+            if (!r.icon2) return 0.0f;
+            const char* sp = r.sep ? r.sep : "/";
+            return kSepPad + _measureTextG(font, rowScale, sp) + kSepPad;
+        };
+        auto groupWidth = [&](const GroupedAlphaRow& r)->float {
+            float w = _iconWidth(r.icon, rowIconH);
+            if (r.icon2) w += sepWidth(r) + _iconWidth(r.icon2, rowIconH);
+            return w;
+        };
 
         // Measure before drawing so the panel is sized to the wrapped subtitle
         // rather than a guess -- otherwise an extra wrapped line pushes the rows
@@ -2545,9 +2732,36 @@ public:
         // the control labels) each frame is what dragged the modal well below the
         // frame rate of the list behind it -- slow enough that a quick tap could land
         // entirely between two polls and never register as an edge.
-        const int descLineH = (int)(22.0f * descScale + 0.5f);
+        const int descLineH = (int)(22.0f * descTextScale + 0.5f);
         if (font && !_layoutReady) {
-            _wrapTextG(font, descScale, kSubtitle, _w - (padX * 2), _descLines);
+            // Widen the panel (never narrow it) when the title, the control row or
+            // a row label needs more room than the default -- translations run
+            // longer than English, which fits the default width as before.
+            _kwPick  = _measureTextG(font, keyTextScale, kPickLabel);
+            _kwAlpha = _measureTextG(font, keyTextScale, kAlphaLabel);
+            _kwClose = _measureTextG(font, keyTextScale, kCloseLabel);
+            auto keyW = [](Texture* tex, float texH, float textW)->float {
+                float tw = 0.0f;
+                if (tex && tex->data && tex->height > 0)
+                    tw = (float)tex->width * (texH / (float)tex->height);
+                return tw + 6.0f + textW + 10.0f;
+            };
+            float needW = padX + keyW(okIconTexture, 15.0f, _kwPick)
+                               + keyW(startIconTexture, 18.0f, _kwAlpha)
+                               + keyW(circleIconTexture, 15.0f, _kwClose) - 10.0f + padX;
+            needW = std::max(needW, padX + _measureTextG(font, titleTextScale, kTitle) + padX);
+            if (_slotW <= 0.0f) {
+                for (const auto& r : _rows) _slotW = std::max(_slotW, groupWidth(r));
+            }
+            for (const auto& r : _rows) {
+                needW = std::max(needW, 16.0f + _slotW + iconTextGap
+                                        + _measureTextG(font, rowTextScale, r.label) + padX);
+            }
+            const int maxW = _screenW - 8;
+            const int want = std::min((int)(needW + 0.99f), maxW);
+            if (want > _w) { _w = want; _x = (_screenW - _w) / 2; }
+
+            _wrapTextG(font, descTextScale, kSubtitle, _w - (padX * 2), _descLines);
             _layoutReady = true;
         }
         const std::vector<std::string>& descLines = _descLines;
@@ -2585,17 +2799,6 @@ public:
         unsigned rowCol[8] = {0}, rowShadow[8] = {0};
         float rowSepX[8], rowIconYs[8] = {0};
         for (int i = 0; i < 8; ++i) rowSepX[i] = -1.0f;
-        const float kSepPad  = 2.0f;   // around the "/" between the two icons
-        auto sepWidth = [&](const GroupedAlphaRow& r)->float {
-            if (!r.icon2) return 0.0f;
-            const char* sp = r.sep ? r.sep : "/";
-            return kSepPad + _measureTextG(font, rowScale, sp) + kSepPad;
-        };
-        auto groupWidth = [&](const GroupedAlphaRow& r)->float {
-            float w = _iconWidth(r.icon, rowIconH);
-            if (r.icon2) w += sepWidth(r) + _iconWidth(r.icon2, rowIconH);
-            return w;
-        };
         if (_slotW <= 0.0f) {
             for (const auto& r : _rows) {
                 const float w = groupWidth(r);
@@ -2654,12 +2857,12 @@ public:
                     tw = (float)tex->width * (texH / (float)tex->height);
                 cx += tw + 6.0f;
                 keyText[idx] = { label, cx - 2.0f };
-                if (*cachedW <= 0.0f) *cachedW = _measureTextG(font, 0.7f, label);
+                if (*cachedW <= 0.0f) *cachedW = _measureTextG(font, keyTextScale, label);
                 cx += *cachedW + 10.0f;
             };
-            keyIcon(okIconTexture,     "Pick Up/Drop", 15.0f, &_kwPick,  0);
-            keyIcon(startIconTexture,  "Alphabetize",  18.0f, &_kwAlpha, 1);
-            keyIcon(circleIconTexture, "Close",        15.0f, &_kwClose, 2);
+            keyIcon(okIconTexture,     kPickLabel,  15.0f, &_kwPick,  0);
+            keyIcon(startIconTexture,  kAlphaLabel, 18.0f, &_kwAlpha, 1);
+            keyIcon(circleIconTexture, kCloseLabel, 15.0f, &_kwClose, 2);
         }
 
         // ---- text pass -----------------------------------------------------
@@ -2669,12 +2872,12 @@ public:
         // enough that a quick tap fell between two polls and was never seen.
         intraFontActivate(font);
 
-        intraFontSetStyle(font, titleScale, COLOR_WHITE, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+        intraFontSetStyle(font, titleTextScale, COLOR_WHITE, 0, 0.f, INTRAFONT_ALIGN_LEFT);
         intraFontPrint(font, (float)(_x + padX), (float)(_y + 12 + textOffsetY + 2),
-                       "Grouped Alphabetize");
+                       kTitle);
 
         int descY = _y + descTopRel;
-        intraFontSetStyle(font, descScale, COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+        intraFontSetStyle(font, descTextScale, COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
         for (const auto& line : descLines) {
             intraFontPrint(font, (float)(_x + padX), (float)descY, line.c_str());
             descY += descLineH;
@@ -2687,11 +2890,11 @@ public:
                 intraFontSetStyle(font, rowScale, COLOR_WHITE, 0, 0.f, INTRAFONT_ALIGN_LEFT);
                 intraFontPrint(font, rowSepX[i], rowIconYs[i], sp);
             }
-            intraFontSetStyle(font, rowScale, rowCol[i], rowShadow[i], 0.f, INTRAFONT_ALIGN_LEFT);
+            intraFontSetStyle(font, rowTextScale, rowCol[i], rowShadow[i], 0.f, INTRAFONT_ALIGN_LEFT);
             intraFontPrint(font, textX, rowY, _rows[i].label);
         }
 
-        intraFontSetStyle(font, 0.7f, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+        intraFontSetStyle(font, keyTextScale, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
         for (int k = 0; k < 3; ++k)
             intraFontPrint(font, keyText[k].x, controlsTextY, keyText[k].label);
     }
@@ -2729,27 +2932,14 @@ private:
 
     static void _wrapTextG(intraFont* font, float scale, const char* text, int maxW,
                            std::vector<std::string>& out) {
-        out.clear();
-        if (!text || !*text) return;
-        std::string cur;
-        const char* p = text;
-        while (*p) {
-            const char* sp = strchr(p, ' ');
-            std::string word = sp ? std::string(p, sp - p) : std::string(p);
-            std::string test = cur.empty() ? word : cur + " " + word;
-            if (!cur.empty() && _measureTextG(font, scale, test.c_str()) > (float)maxW) {
-                out.push_back(cur);
-                cur = word;
-            } else {
-                cur = test;
-            }
-            if (!sp) break;
-            p = sp + 1;
-        }
-        if (!cur.empty()) out.push_back(cur);
+        kfeWrapUiText(font, scale, text, maxW, out);
     }
 
     static void _drawTextureScaledG(Texture* t, float x, float y, float targetH, unsigned color) {
+        // Whole-pixel position: a nearest-filtered sprite at a fractional x/y
+        // samples one texel outside the image, so an icon's edge column showed up
+        // on its other side.
+        x = floorf(x + 0.5f); y = floorf(y + 0.5f);
         if (!t || !t->data || targetH <= 0.0f) return;
         const int w = t->width, h = t->height, tbw = t->stride;
         if (w <= 0 || h <= 0) return;
@@ -2842,6 +3032,40 @@ public:
     void setHeightOverride(int h) {
         _h = h;
         _y = (_screenH - _h) / 2;
+    }
+
+    // Once, before the first frame: when the description (top) and the
+    // checkbox + footer note (anchored to the bottom) wrap to more lines than
+    // the layout was tuned for -- longer translations -- grow the panel so the
+    // checkbox never rides up into the options. Mirrors render()'s layout math.
+    void _fitHeight(intraFont* font) {
+        if (_fitDone) return;
+        _fitDone = true;
+        if (!font || !_hasCheckbox || _items.empty()) return;
+        const int padX = 10;
+        const float descScale = 0.7f * kfeTextScaleMin({_desc, _footerNote});
+        std::vector<std::string> lines;
+        _wrapText(font, descScale, _desc, _w - padX * 2, lines);
+        const int descLineH = (int)(22.0f * descScale + 0.5f);
+        const float descEnd = 30.0f + 4.0f + (float)((int)lines.size() * descLineH);
+        const float lastItemY = descEnd + 10.0f + 6.0f + (float)_optionsOffsetAdjust
+                              + (float)(((int)_items.size() - 1) * 18);
+        const float controlsY = (float)_h - 18.0f + 4.0f + 3.0f;
+        float cbY = controlsY - 34.0f;
+        if (_footerNote && _footerNote[0]) {
+            float noteIconW = 0.0f;
+            if (warningIconTexture && warningIconTexture->data && warningIconTexture->height > 0)
+                noteIconW = (float)warningIconTexture->width * (11.0f / (float)warningIconTexture->height);
+            const float noteTextX = 17.0f + (noteIconW > 0.0f ? noteIconW + 4.0f : 0.0f);
+            const float noteScale = 0.7f * kfeTextScaleMin({_desc, _footerNote});
+            _wrapText(font, noteScale, _footerNote, _w - padX - (int)noteTextX, lines);
+            const int noteLineH = (int)(22.0f * noteScale + 0.5f);
+            const float noteFirst = controlsY - 26.0f - (float)(((int)lines.size() - 1) * noteLineH);
+            cbY = noteFirst - (float)noteLineH - 23.0f;
+        }
+        const float minGap = 14.0f;  // last option baseline -> checkbox (English layout)
+        const int deficit = (int)(lastItemY + minGap - cbY + 0.99f);
+        if (deficit > 0) setHeightOverride(std::min(_h + deficit, _screenH - 4));
     }
     void setWidthOverride(int w) {
         _w = w;
@@ -2942,19 +3166,31 @@ public:
         const unsigned COLOR_DESC   = 0xFFBBBBBB;
         const unsigned COLOR_GLOW   = 0x80FFFFFF;
 
+        _fitHeight(font);
         _rect(_x-1, _y-1, _w+2, _h+2, COLOR_BORDER);
         _rect(_x,   _y,   _w,   _h,   COLOR_PANEL);
 
         if (font) {
+            // Related text shares one size: the smallest "|0.9" multiplier in
+            // its group (translation files) applies to the whole group.
+            KfeTextScaleBypass groupSizes;
+            float optScale = kfeTextScaleFor(_hasCheckbox ? _checkboxLabel : nullptr);
+            for (const auto& it : _items) optScale = std::min(optScale, kfeTextScaleFor(it.label));
+            const float bodyScale = kfeTextScaleMin({_desc, _footerNote});
+            const char* selectLabel = TR("common_select", "Select");
+            const char* delLabel = TR("common_delete", "Delete");
+            const char* closeLabel = TR("common_close", "Close");
+            const float ctrlScale = _allowTriangleDelete ? kfeTextScaleMin({selectLabel, delLabel, closeLabel})
+                                                         : kfeTextScaleMin({selectLabel, closeLabel});
             const int textOffsetY = 4;
             const int titleOffsetY = 2;
             const int hrOffsetY = -9;
             const int optionsOffsetY = 6 + _optionsOffsetAdjust;
             const int controlsOffsetY = 3;
             const int padX = 10;
-            const float titleScale = 0.9f;
+            const float titleScale = 0.9f * kfeTextScaleFor(_title);
             const float descScale  = 0.7f;
-            const float itemScale  = 0.8f;
+            const float itemScale  = 0.8f * optScale;
 
             // Title
             intraFontSetStyle(font, titleScale, COLOR_WHITE, 0, 0.f, INTRAFONT_ALIGN_LEFT);
@@ -2965,9 +3201,10 @@ public:
             const int descX = _x + padX;
             const int descW = _w - (padX * 2);
             std::vector<std::string> descLines;
-            _wrapText(font, descScale, _desc, descW, descLines);
-            const int descLineH = (int)(22.0f * descScale + 0.5f);
-            intraFontSetStyle(font, descScale, COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+            const float descTextScale = descScale * bodyScale;
+            _wrapText(font, descTextScale, _desc, descW, descLines);
+            const int descLineH = (int)(22.0f * descTextScale + 0.5f);
+            intraFontSetStyle(font, descTextScale, COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
             for (const auto& line : descLines) {
                 intraFontPrint(font, (float)descX, (float)descY, line.c_str());
                 descY += descLineH;
@@ -3037,7 +3274,23 @@ public:
                         _drawTextureScaled(warningIconTexture, warnX, warnTextY - 10.0f, warnIconH, 0xFFFFFFFF);
                         warnX += warnIconW + 4.0f;
                     }
-                    intraFontSetStyle(font, warnScale, disabled ? COLOR_GRAY : COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+                    // Shrink the whole note (all its lines, one size) when its widest
+                    // line would run past the panel's right padding -- translations.
+                    float warnFit = warnScale;
+                    {
+                        const float availW = (float)(_x + _w - padX) - warnX;
+                        float widest = 0.0f;
+                        const char* ls = warnText;
+                        for (;;) {
+                            const char* le = strchr(ls, '\n');
+                            const std::string ln = le ? std::string(ls, le) : std::string(ls);
+                            widest = std::max(widest, _measureText(font, warnScale, ln.c_str()));
+                            if (!le) break;
+                            ls = le + 1;
+                        }
+                        if (availW > 0.0f && widest > availW) warnFit = warnScale * availW / widest;
+                    }
+                    intraFontSetStyle(font, warnFit, disabled ? COLOR_GRAY : COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
                     intraFontPrint(font, warnX, warnTextY, warnText);
                 }
             }
@@ -3063,6 +3316,7 @@ public:
             // gap) while the controls row stays put.
             std::vector<std::string> noteLines;
             int noteLineH = 0;
+            const float noteScale = descScale * bodyScale;
             float noteFirstBaseline = 0.0f;
             // Align the note's alert icon left edge with the checkbox box (cbX = _x + 17).
             const float noteLeftX = (float)(_x + 17);
@@ -3076,8 +3330,8 @@ public:
                 const float noteIconGap = 4.0f;
                 noteTextX = noteLeftX + (noteIconW > 0.0f ? noteIconW + noteIconGap : 0.0f);
                 const int noteWrapW = _w - padX - (int)(noteTextX - (float)_x);  // right margin = padX
-                _wrapText(font, descScale, _footerNote, noteWrapW, noteLines);
-                noteLineH = (int)(22.0f * descScale + 0.5f);
+                _wrapText(font, noteScale, _footerNote, noteWrapW, noteLines);
+                noteLineH = (int)(22.0f * noteScale + 0.5f);
                 const float noteBottomGap = 26.0f;   // space above controls (was 14; +12 displaced gap)
                 float lastBaseline = controlsY - noteBottomGap;
                 noteFirstBaseline = lastBaseline - (float)((int)noteLines.size() - 1) * noteLineH;
@@ -3110,7 +3364,7 @@ public:
                 }
 
                 // Label
-                intraFontSetStyle(font, 0.65f, cbLabelColor, cbGlow, 0.f, INTRAFONT_ALIGN_LEFT);
+                intraFontSetStyle(font, 0.65f * optScale, cbLabelColor, cbGlow, 0.f, INTRAFONT_ALIGN_LEFT);
                 intraFontPrint(font, (float)(cbX + cbSize + 4), cbY + 8.0f, _checkboxLabel);
                 if (cbSel && !_checkboxDisabled) {
                     intraFontPrint(font, (float)(cbX + cbSize + 5), cbY + 8.0f, _checkboxLabel);
@@ -3124,7 +3378,7 @@ public:
                     _drawTextureScaled(warningIconTexture, noteLeftX,
                                        noteFirstBaseline - 10.0f, noteIconH, 0xFFFFFFFF);
                 }
-                intraFontSetStyle(font, descScale, COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+                intraFontSetStyle(font, noteScale, COLOR_DESC, 0, 0.f, INTRAFONT_ALIGN_LEFT);
                 float ny = noteFirstBaseline;
                 for (const auto& line : noteLines) {
                     intraFontPrint(font, noteTextX, ny, line.c_str());
@@ -3136,22 +3390,21 @@ public:
             float cx = (float)(_x + padX);
             _drawTextureScaled(okIconTexture, cx, controlsY - 11.0f, iconH, 0xFFFFFFFF);
             cx += iconH + 6.0f;
-            intraFontSetStyle(font, 0.7f, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
-            const char* selectLabel = "Select";
+            const float ctrlTextScale = 0.7f * ctrlScale;
+            intraFontSetStyle(font, ctrlTextScale, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
             intraFontPrint(font, cx - 2.0f, controlsTextY, selectLabel);
-            cx += _measureText(font, 0.7f, selectLabel) + 12.0f;
+            cx += _measureText(font, ctrlTextScale, selectLabel) + 12.0f;
             if (_allowTriangleDelete) {
                 _drawTextureScaled(triangleIconTexture, cx, controlsY - 11.0f, iconH, 0xFFFFFFFF);
                 cx += iconH + 6.0f;
-                intraFontSetStyle(font, 0.7f, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
-                const char* delLabel = "Delete";
+                intraFontSetStyle(font, ctrlTextScale, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
                 intraFontPrint(font, cx - 2.0f, controlsTextY, delLabel);
-                cx += _measureText(font, 0.7f, delLabel) + 12.0f;
+                cx += _measureText(font, ctrlTextScale, delLabel) + 12.0f;
             }
             _drawTextureScaled(circleIconTexture, cx, controlsY - 11.0f, iconH, 0xFFFFFFFF);
             cx += iconH + 6.0f;
-            intraFontSetStyle(font, 0.7f, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
-            intraFontPrint(font, cx - 2.0f, controlsTextY, "Close");
+            intraFontSetStyle(font, ctrlTextScale, 0xFFBBBBBB, 0, 0.f, INTRAFONT_ALIGN_LEFT);
+            intraFontPrint(font, cx - 2.0f, controlsTextY, closeLabel);
         }
     }
 
@@ -3175,33 +3428,7 @@ private:
         return intraFontMeasureText(font, s);
     }
     static void _wrapText(intraFont* font, float size, const char* text, int maxW, std::vector<std::string>& out) {
-        out.clear();
-        if (!text || !*text) return;
-        const char* p = text;
-        std::string line;
-        while (*p) {
-            if (*p == '\n') {
-                out.push_back(line);
-                line.clear();
-                ++p;
-                continue;
-            }
-            while (*p == ' ') ++p;
-            if (!*p) break;
-            const char* start = p;
-            while (*p && *p != ' ' && *p != '\n') ++p;
-            std::string word(start, p);
-
-            std::string candidate = line.empty() ? word : (line + " " + word);
-            float w = _measureText(font, size, candidate.c_str());
-            if (w <= (float)maxW || line.empty()) {
-                line = candidate;
-            } else {
-                out.push_back(line);
-                line = word;
-            }
-        }
-        if (!line.empty()) out.push_back(line);
+        kfeWrapUiText(font, size, text, maxW, out);
     }
     static void _rect(int x, int y, int w, int h, unsigned color) {
         struct V { unsigned color; short x,y,z; };
@@ -3214,6 +3441,10 @@ private:
         sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
     }
     static void _drawTextureScaled(Texture* t, float x, float y, float targetH, unsigned color) {
+        // Whole-pixel position: a nearest-filtered sprite at a fractional x/y
+        // samples one texel outside the image, so an icon's edge column showed up
+        // on its other side.
+        x = floorf(x + 0.5f); y = floorf(y + 0.5f);
         if (!t || !t->data || targetH <= 0.0f) return;
         const int w = t->width;
         const int h = t->height;
@@ -3313,6 +3544,7 @@ private:
     int  _choice  = -1;
     unsigned _lastButtons = 0;
     int _optionsOffsetAdjust = 0;
+    bool _fitDone = false;
     int _minVisibleRows = 0;
     int _scroll = 0;
     int _lastVisibleRows = 0;

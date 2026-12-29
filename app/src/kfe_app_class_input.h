@@ -25,13 +25,13 @@
             if (connected != gUsbShownConnected) {
                 if (gUsbBox) { delete gUsbBox; gUsbBox = nullptr; }
                 const char* usbMsg = connected
-                    ? "Connected to PC\nOn PSP Go, sometimes both devices don't mount to the PC immediately. It may take 30sec-1min."
+                    ? TR("in_usb_connected", "Connected to PC\nOn PSP Go, sometimes both devices don't mount to the PC immediately. It may take 30sec-1min.")
                     : usbWaitingMessage();
                 const int usbPanelH = 110;
                 const UsbPanelMetrics um = usbPanelMetrics();
                 gUsbBox = new MessageBox(
                     usbMsg,
-                    circleIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "Disconnect",
+                    circleIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("in_usb_disconnect", "Disconnect"),
                     10, 18, um.wrapTweak, um.pxPerChar, um.w, usbPanelH, PSP_CTRL_CIRCLE);
                 gUsbBox->setOkAlignLeft(true);
                 gUsbBox->setOkPosition(10, 7);
@@ -263,9 +263,12 @@
                     return;
                 }
                 // Show immediate exit overlay, restore view, then close overlay.
-                const char* actWord = (actionMode == AM_Move) ? "Move" : "Copy";
-                char exitingMsg[64];
-                snprintf(exitingMsg, sizeof(exitingMsg), "Exiting %s operation...", actWord);
+                const bool exitingMove = (actionMode == AM_Move);
+                const char* exitingMsg = exitingMove
+                    ? TR("in_exiting_move_op", "Exiting Move operation...")
+                    : TR("in_exiting_copy_op", "Exiting Copy operation...");
+                const char* exitingEn = exitingMove ? "Exiting Move operation..."
+                                                    : "Exiting Copy operation...";
 
                 // Show a passive overlay
                 const char* returnText = "Returning...";
@@ -287,7 +290,8 @@
                                         SCREEN_WIDTH, SCREEN_HEIGHT,
                                         popScale, 0, "", popPadX, popPadY,
                                         popWrapTweak, popForcedPxPerChar,
-                                        renamePanelW + 135, renamePanelH);
+                                        trStatusPanelW(renamePanelW + 135, popScale, exitingEn, exitingMsg),
+                                        renamePanelH);
                 renderOneFrame();   // paint the overlay once
 
                 // Restore previous view/state
@@ -314,11 +318,15 @@
                         if (rsn == RD_NO_SPACE) {
                             uint64_t needB = (selectedIndex < (int)rowNeedBytes.size()) ? rowNeedBytes[selectedIndex] : 0;
                             uint64_t freeB = (selectedIndex < (int)rowFreeBytes.size()) ? rowFreeBytes[selectedIndex] : 0;
-                            std::string msg = "Not enough space (need " + humanBytes(needB) +
-                                            ", free " + humanBytes(freeB) + ")";
-                            msgBox = new MessageBox(msg.c_str(), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                            char spaceMsg[192];
+                            snprintf(spaceMsg, sizeof(spaceMsg),
+                                     TR("in_not_enough_space_need_free", "Not enough space (need %s, free %s)"),
+                                     humanBytes(needB).c_str(), humanBytes(freeB).c_str());
+                            // MessageBox keeps the pointer, so the text must outlive this scope.
+                            msgBoxOwnedText = spaceMsg;
+                            msgBox = new MessageBox(msgBoxOwnedText.c_str(), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                         } else {
-                            msgBox = new MessageBox("Device not selectable.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                            msgBox = new MessageBox(TR("in_device_not_selectable", "Device not selectable."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                         }
                         return; // swallow X
                     }
@@ -368,11 +376,14 @@
                             const int popForcedPxPerChar = 8;
                             const int renamePanelW = popPanelW - 4;
                             const int renamePanelH = popPanelH - 4;
-                            msgBox = new MessageBox("Scanning destination...", nullptr,
+                            const char* scanText = TR("in_scanning_destination", "Scanning destination...");
+                            msgBox = new MessageBox(scanText, nullptr,
                                                     SCREEN_WIDTH, SCREEN_HEIGHT,
                                                     popScale, 0, "", popPadX, popPadY,
                                                     popWrapTweak, popForcedPxPerChar,
-                                                    renamePanelW + 121, renamePanelH);
+                                                    trStatusPanelW(renamePanelW + 121, popScale,
+                                                                   "Scanning destination...", scanText),
+                                                    renamePanelH);
                             renderOneFrame();
                         }
                         scanDevicePreferCache(opDestDevice);
@@ -394,8 +405,8 @@
 
                     // Block X on a disabled category
                     if (opDisabledCategories.find(entries[selectedIndex].d_name) != opDisabledCategories.end()) {
-                        msgBox = new MessageBox("Cannot choose the source category.", okIconTexture,
-                                                SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                        msgBox = new MessageBox(TR("in_cannot_choose_source_category", "Cannot choose the source category."), okIconTexture,
+                                                SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                         return;
                     }
 
@@ -443,9 +454,9 @@
             if (!showRoots && view == View_Categories) {
                 if (!gclCfg.catsort) {
                     msgBox = new MessageBox(
-                        "Sorting not enabled\n"
-                        "To enter Sort mode, select \"Game Categories Settings\" at the top of the list, then turn on the \"Sort Categories\" option.",
-                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
+                        TR("in_sorting_not_enabled", "Sorting not enabled\n"
+                        "To enter Sort mode, select \"Game Categories Settings\" at the top of the list, then turn on the \"Sort Categories\" option."),
+                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_ok", "OK"),
                         10, 18, 80, 9, 280, 120, PSP_CTRL_CROSS);
                     msgBox->setOkAlignLeft(true);
                     msgBox->setOkPosition(10, 7);
@@ -503,9 +514,9 @@
             if (!showRoots && view == View_Categories) {
                 if (!gclCfg.catsort) {
                     msgBox = new MessageBox(
-                        "Sorting not enabled\n"
-                        "To enter Sort mode, select \"Game Categories Settings\" at the top of the list, then turn on the \"Sort Categories\" option.",
-                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
+                        TR("in_sorting_not_enabled", "Sorting not enabled\n"
+                        "To enter Sort mode, select \"Game Categories Settings\" at the top of the list, then turn on the \"Sort Categories\" option."),
+                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_ok", "OK"),
                         10, 18, 80, 9, 280, 120, PSP_CTRL_CROSS);
                     msgBox->setOkAlignLeft(true);
                     msgBox->setOkPosition(10, 7);
@@ -553,7 +564,7 @@
             if (!showRoots && !fileMenu) {
                 MessageBox* loadingBox = nullptr;
                 if (view == View_AllFlat || view == View_CategoryContents || view == View_Categories) {
-                    loadingBox = pushSizedStatusModal("Loading...", nullptr);
+                    loadingBox = pushSizedStatusModal(TR("common_loading", "Loading..."), nullptr);
                 }
                 if (view == View_AllFlat || view == View_CategoryContents) {
                     const bool gclOn = (gclArkOn || gclProOn);
@@ -588,16 +599,17 @@
                     }
                     const bool hideDisabled = hideablePaths.empty() || hasIsoLike || !gclOn;
                     const bool deleteDisabled = selectionIncludesCurrentAppFolder();
-                    const char* hideLabel = hideInXmb ? "Hide in XMB" : "Unhide in XMB";
+                    const char* hideLabel = hideInXmb ? TR("in_hide_in_xmb", "Hide in XMB")
+                                                      : TR("in_unhide_in_xmb", "Unhide in XMB");
 
                     std::vector<FileOpsItem> items = {
-                        { "Move",   !canMoveCopy },
-                        { "Copy",   !canMoveCopy },
+                        { TR("common_move", "Move"),     !canMoveCopy },
+                        { TR("common_copy", "Copy"),     !canMoveCopy },
                         { hideLabel, hideDisabled },
-                        { "Delete", deleteDisabled }
+                        { TR("common_delete", "Delete"), deleteDisabled }
                     };
                     menuContext = MC_ContentOps;
-                    fileMenu = new FileOpsMenu("App Operations", items, SCREEN_WIDTH, SCREEN_HEIGHT, 250, 160);
+                    fileMenu = new FileOpsMenu(TR("in_app_operations", "App Operations"), items, SCREEN_WIDTH, SCREEN_HEIGHT, 250, 160);
 
                     // NEW: Prime & debounce
                     SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
@@ -617,14 +629,15 @@
                         canHide = gclOn && !gclLegacyMode;  // legacy plugins can't hide categories
                         canDelete = !isCurrentExecCategoryRow(nm);
                     }
-                    const char* catHideLabel = catHidden ? "Unhide in XMB" : "Hide in XMB";
+                    const char* catHideLabel = catHidden ? TR("in_unhide_in_xmb", "Unhide in XMB")
+                                                         : TR("in_hide_in_xmb", "Hide in XMB");
                     std::vector<FileOpsItem> items = {
-                        { "New",    newDisabled },
+                        { TR("in_new_category_item", "New"), newDisabled },
                         { catHideLabel, !canHide },
-                        { "Delete", !canDelete }
+                        { TR("common_delete", "Delete"),     !canDelete }
                     };
                     menuContext = MC_CategoryOps;
-                    fileMenu = new FileOpsMenu("Category Operations", items, SCREEN_WIDTH, SCREEN_HEIGHT, 250, 140);
+                    fileMenu = new FileOpsMenu(TR("in_category_operations", "Category Operations"), items, SCREEN_WIDTH, SCREEN_HEIGHT, 250, 140);
 
                     // NEW: Prime & debounce
                     SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
@@ -675,12 +688,6 @@
                 } else {
                     if (view == View_GclSettings) {
                         int j = selectedIndex - 1;
-                        if (j >= 0 && j < (int)rowFlags.size() &&
-                            (rowFlags[j] & ROW_DISABLED) &&
-                            !strncasecmp(entries[j].d_name, "Folder Rename Blacklist:", 24)) {
-                            showBlacklistPrefixDisabledModal();
-                            return;
-                        }
                         while (j >= 0 && (rowFlags[j] & ROW_DISABLED)) j--;
                         if (j >= 0) {
                             selectedIndex = j;
@@ -735,27 +742,6 @@
                     }
                 } else {
                     if (view == View_GclSettings) {
-                        if (selectedIndex + 1 < (int)entries.size()) {
-                            const char* cur = entries[selectedIndex].d_name;
-                            if (!strncasecmp(cur, "Sort Categories:", 16) && gclCfg.prefix == 0) {
-                                int next = selectedIndex + 1;
-                                if (next < (int)rowFlags.size() && (rowFlags[next] & ROW_DISABLED)) {
-                                    msgBox = new MessageBox(
-                                        R"(Prefixes not enabled
-When "Category prefix" is enabled, use this blacklist to block certain folders from auto-converting/renaming to
-"CAT_..." Category folders.)",
-                                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
-                                        10, 18, 106, 9, 294, 120, PSP_CTRL_CROSS);
-                                    msgBox->setOkAlignLeft(true);
-                                    msgBox->setOkPosition(10, 7);
-                                    msgBox->setOkStyle(0.7f, 0xFFBBBBBB);
-                                    msgBox->setOkTextOffset(-2, -1);
-                                    msgBox->setSubtitleStyle(0.7f, 0xFFBBBBBB);
-                                    msgBox->setSubtitleGapAdjust(-8);
-                                    return;
-                                }
-                            }
-                        }
                         int j = selectedIndex + 1;
                         while (j < (int)entries.size() && (rowFlags[j] & ROW_DISABLED)) j++;
                         if (j < (int)entries.size()) {
@@ -786,9 +772,9 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                             if (strcasecmp(nextName, "Uncategorized") == 0) {
                                 // Show modal and don't move selection
                                 msgBox = new MessageBox(
-                                    "Uncategorized Disabled\n"
-                                    "To enable the \"Uncategorized\" folder, select \"Game Categories Settings\" at the top of the list, then turn on the \"Show Uncategorized\" option.",
-                                    okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "OK",
+                                    TR("in_uncategorized_disabled", "Uncategorized Disabled\n"
+                                    "To enable the \"Uncategorized\" folder, select \"Game Categories Settings\" at the top of the list, then turn on the \"Show Uncategorized\" option."),
+                                    okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_ok", "OK"),
                                     10, 18, 106, 9, 280, 120, PSP_CTRL_CROSS);
                                 msgBox->setOkAlignLeft(true);
                                 msgBox->setOkPosition(10, 7);
@@ -832,19 +818,20 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                 if (dev == "__GCL_TOGGLE__") {
                     // Show a 3-option picker: Off / PRO/ME (VSH.txt) / ARK (plugins.txt).
                     // '<' / '>' are underlined by the menu to read as '≤' / '≥'.
+                    // The CFW rows are product names/versions, so only "Off" is translated.
                     std::vector<OptionItem> items = {
-                        { "Off",   false },
+                        { TR("common_off", "Off"), false },
                         { "PRO/ME/Epinephrine <7", false, nullptr, "(VSH.TXT)", -2 },
                         { "ARK-4/ARK-5/Epinephrine >8", false, nullptr, "(PLUGINS.TXT)" }
                     };
                     optMenu = new OptionListMenu(
-                        "Game Categories",
-                        "Pick your installed CFW version to activate category folders to organize your games.",
+                        TR("in_gcl_picker_title", "Game Categories"),
+                        TR("in_gcl_picker_desc", "Pick your installed CFW version to activate category folders to organize your games."),
                         items, SCREEN_WIDTH, SCREEN_HEIGHT
                     );
                     optMenu->setUnderlineComparators(true);
                     optMenu->setFooterNote(
-                        "Epinephrine may also require enabling\n\"Category Prefix\" to initialize the plugin.");
+                        TR("in_gcl_picker_footer", "Epinephrine may also require enabling\n\"Category Prefix\" to initialize the plugin."));
                     optMenu->setWidthOverride(385);  // wide enough so "(PLUGINS.TXT)" clears the right edge
                     optMenu->setHeightOverride(220); // room for legacy checkbox + footer note
                     // Preselect current state
@@ -857,7 +844,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                     std::string primaryRoot = gclPickDeviceRoot();
                     bool legacyCandidate = gclHasLegacyCandidatePrx(primaryRoot);
                     bool cbDisabled = !legacyCandidate && !gclLegacyMode;
-                    optMenu->setCheckbox("Use my own existing category_lite.prx plugin",
+                    optMenu->setCheckbox(TR("in_gcl_legacy_checkbox", "Use my own existing category_lite.prx plugin"),
                                          gclLegacyMode, cbDisabled);
 
                     // Prime & debounce so held X/O won't auto-activate the choice
@@ -882,7 +869,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                         const UsbPanelMetrics um = usbPanelMetrics();
                         gUsbBox = new MessageBox(
                             usbWaitingMessage(),
-                            circleIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "Disconnect",
+                            circleIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("in_usb_disconnect", "Disconnect"),
                             10, 18, um.wrapTweak, um.pxPerChar, um.w, 110, PSP_CTRL_CIRCLE);
                         gUsbBox->setOkAlignLeft(true);
                         gUsbBox->setOkPosition(10, 7);
@@ -1015,7 +1002,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
             // moment this comes down.
             if (gUsbPostWorkPending) {
                 gUsbPostWorkPending = false;
-                pushSizedStatusModal("Refreshing...", nullptr);
+                pushSizedStatusModal(TR("in_refreshing", "Refreshing..."), nullptr);
                 reloadHomeAnimationsForExec();
                 // reloadHomeAnimationsForExec() only re-enumerates the animation
                 // folders -- the frames themselves are decoded lazily on the next
@@ -1034,7 +1021,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                 showRoots && opPhase == OP_None &&
                 actionMode == AM_None && !msgBox && !fileMenu && !optMenu)
             {
-                const char* convertText = "Converting legacy gclite_filter.txt...";
+                const char* convertText = TR("in_converting_legacy_filter", "Converting legacy gclite_filter.txt...");
                 const float popScale = 1.0f;
                 const int popPadX = 10;
                 const int popPadY = 24;
@@ -1120,7 +1107,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                         }
                         if (opDestDevice == "__DELETE__") {
                             ClockGuard cg; cg.boost333();
-                            msgBox = new MessageBox("Deleting...", nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
+                            msgBox = new MessageBox(TR("in_deleting", "Deleting..."), nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14);
                             renderOneFrame();
                             KfeFileOps::performDelete(this);
                             continue;
@@ -1142,9 +1129,12 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                             const int popPanelH = popPadY + popLineH + popBottom - 24;
                             const int popWrapTweak = 32;
                             const int popForcedPxPerChar = 8;
-                            msgBox = new MessageBox("Deleting category...", nullptr, SCREEN_WIDTH, SCREEN_HEIGHT,
+                            const char* delCatText = TR("in_deleting_category", "Deleting category...");
+                            msgBox = new MessageBox(delCatText, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT,
                                                     popScale, 0, "", popPadX, popPadY, popWrapTweak, popForcedPxPerChar,
-                                                    popPanelW + 80, popPanelH);
+                                                    trStatusPanelW(popPanelW + 80, popScale,
+                                                                   "Deleting category...", delCatText),
+                                                    popPanelH);
                             renderOneFrame();
 
                             std::string delCat = opDestCategory;
@@ -1158,7 +1148,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                             delete msgBox; msgBox = nullptr;
                             repopulateDeviceFromScratch(currentDevice);
 
-                            drawMessage("Category deleted", COLOR_GREEN);
+                            drawMessage(TR("in_category_deleted", "Category deleted"), COLOR_GREEN);
                             sceKernelDelayThread(700*1000);
 
                             // Clear sentinel state
@@ -1196,7 +1186,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                         if (!cbChecked) {
                             // Unchecking legacy mode can trigger recursive conversion/merge.
                             // Keep UI responsive by showing a blocking progress modal.
-                            const char* convertText = "Converting legacy gclite_filter.txt...";
+                            const char* convertText = TR("in_converting_legacy_filter", "Converting legacy gclite_filter.txt...");
                             const float popScale = 1.0f;
                             const int popPadX = 10;
                             const int popPadY = 24;
@@ -1293,8 +1283,22 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
 
                             // Ensure the PRX is present if enabling either mode
                             if ((wantArk || wantPro) && !gclEnsurePrxPresent(targetSeplugins)) {
-                                msgBox = new MessageBox("Could not install category_lite.prx from /resources.\nMake sure resources/category_lite.prx exists.",
-                                                        nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 0, "", 16, 18, 8, 14, PSP_CTRL_CIRCLE);
+                                // Same layout as the "Could not verify plugin update" box below.
+                                // (The old call passed PSP_CTRL_CIRCLE as panelW = 8192px wide.)
+                                // MessageBox keeps the pointer: msgBoxOwnedText lives until it closes.
+                                msgBoxOwnedText = std::string(TR("common_error", "Error")) + "\n" +
+                                                  TR("in_plugin_file_not_found", "Plugin file not found:") +
+                                                  "\nresources/categories_lite/\ncategory_lite.prx";
+                                msgBox = new MessageBox(
+                                    msgBoxOwnedText.c_str(),
+                                    okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_close", "Close"),
+                                    10, 18, 80, 9, 280, 130, PSP_CTRL_CROSS);
+                                msgBox->setOkAlignLeft(true);
+                                msgBox->setOkPosition(10, 7);
+                                msgBox->setOkStyle(0.7f, 0xFFBBBBBB);
+                                msgBox->setOkTextOffset(-2, -1);
+                                msgBox->setSubtitleStyle(0.7f, 0xFFBBBBBB);
+                                msgBox->setSubtitleGapAdjust(-8);
                             } else {
                                 const bool pluginsExists = !plugins.empty() && pathExists(plugins);
                                 const bool vshExists = !vsh.empty() && pathExists(vsh);
@@ -1329,10 +1333,11 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 }
 
                                 if (!backendOk) {
+                                    msgBoxOwnedText = std::string(TR("common_error", "Error")) + "\n" +
+                                                      TR("in_plugin_verify_failed", "Could not verify plugin update. Please try again.");
                                     msgBox = new MessageBox(
-                                        "Error\n"
-                                        "Could not verify plugin update. Please try again.",
-                                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "Close",
+                                        msgBoxOwnedText.c_str(),
+                                        okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("common_close", "Close"),
                                         10, 18, 80, 9, 280, 102, PSP_CTRL_CROSS);
                                     msgBox->setOkAlignLeft(true);
                                     msgBox->setOkPosition(10, 7);
@@ -1358,6 +1363,10 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 case GCL_SK_Prefix: gclCfg.prefix = (uint32_t)pick; break;
                                 case GCL_SK_Uncat:  gclCfg.uncategorized = (uint32_t)pick; break;
                                 case GCL_SK_Sort:   gclCfg.catsort = (uint32_t)pick; break;
+                                case GCL_SK_Compact:
+                                    gclCompactNumbers = (pick == 1);
+                                    gclSaveCompactSetting();
+                                    break;
                                 case GCL_SK_Blacklist: {
                                     if (deleteReq && pick > 0) {
                                         // Triangle on existing item → delete
@@ -1373,7 +1382,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                         int idx = pick - 1;
                                         if (idx >= 0 && idx < (int)blRen.size()) {
                                             std::string typed;
-                                            if (promptTextOSK("Rename blacklist item", blRen[idx].c_str(), 64, typed)) {
+                                            if (promptTextOSK(TR("in_osk_rename_blacklist_item", "Rename blacklist item"), blRen[idx].c_str(), 64, typed)) {
                                                 typed = normalizeBlacklistInput(typed);
                                                 if (!typed.empty() && strcasecmp(typed.c_str(), blRen[idx].c_str()) != 0) {
                                                     // Check for duplicate
@@ -1395,7 +1404,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                     if (pick == 0) {
                                         // X on "Add..." → add new item via OSK
                                         std::string typed;
-                                        if (!promptTextOSK("Add blacklist item", "", 64, typed)) {
+                                        if (!promptTextOSK(TR("in_osk_add_blacklist_item", "Add blacklist item"), "", 64, typed)) {
                                             openBlacklistModal(0);
                                             continue;
                                         }
@@ -1426,11 +1435,12 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 }
                                 default: break;
                             }
-                            if (pending == GCL_SK_Mode && gclCfg.mode == 2 && prevMode != 2) {
+                            if (pending == GCL_SK_Mode && gclIsFolderMode(gclCfg.mode) && !gclIsFolderMode(prevMode)) {
                                 FolderModeConstraints folderConstraints = computeFolderModeConstraints(gclCfg.uncategorized);
                                 if (!folderConstraints.foldersAllowed) {
                                     gclCfg.mode = prevMode;
-                                    drawMessage(folderConstraints.tooLongCategory ? "Category folder too long" : "8 Folders max.", COLOR_RED);
+                                    drawMessage(folderConstraints.tooLongCategory ? TR("in_category_folder_too_long", "Category folder too long")
+                                                                                   : TR("in_8_folders_max", "8 Folders max."), COLOR_RED);
                                     sceKernelDelayThread(700*1000);
                                     buildGclSettingsRowsFromState();
                                     inputWaitRelease = true;
@@ -1438,23 +1448,23 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 }
                                 if (!applyFoldersModeEbootNameLimits()) {
                                     gclCfg.mode = prevMode;
-                                    drawMessage("Folders mode rename failed", COLOR_RED);
+                                    drawMessage(TR("in_folders_mode_rename_failed", "Folders mode rename failed"), COLOR_RED);
                                     sceKernelDelayThread(700*1000);
                                     buildGclSettingsRowsFromState();
                                     inputWaitRelease = true;
                                     continue;
                                 }
                             }
-                            if (pending == GCL_SK_Uncat && gclCfg.mode == 2 &&
+                            if (pending == GCL_SK_Uncat && gclIsFolderMode(gclCfg.mode) &&
                                 uncategorizedChoiceExceedsFoldersLimit(gclCfg.uncategorized)) {
                                 gclCfg.uncategorized = prevUncategorized;
-                                drawMessage("8 Folders max.", COLOR_RED);
+                                drawMessage(TR("in_8_folders_max", "8 Folders max."), COLOR_RED);
                                 sceKernelDelayThread(700*1000);
                                 buildGclSettingsRowsFromState();
                                 inputWaitRelease = true;
                                 continue;
                             }
-                            if (gclCfg.mode == 2) {
+                            if (gclIsFolderMode(gclCfg.mode)) {
                                 const bool enablingPrefix = (pending == GCL_SK_Prefix && prevPrefix == 0 && gclCfg.prefix != 0);
                                 const bool enablingSort = (pending == GCL_SK_Sort && prevCatsort == 0 && gclCfg.catsort != 0);
                                 if (enablingPrefix || enablingSort) {
@@ -1463,7 +1473,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                     if (!folderConstraints.foldersAllowed) {
                                         if (pending == GCL_SK_Prefix) gclCfg.prefix = prevPrefix;
                                         if (pending == GCL_SK_Sort) gclCfg.catsort = prevCatsort;
-                                        drawMessage("Category+App name too long", COLOR_RED);
+                                        drawMessage(TR("in_category_app_name_too_long", "Category+App name too long"), COLOR_RED);
                                         sceKernelDelayThread(700*1000);
                                         buildGclSettingsRowsFromState();
                                         inputWaitRelease = true;
@@ -1474,8 +1484,8 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                             if (pending != GCL_SK_Blacklist) {
                                 gclSaveConfig();
 
-                                // If Prefix or Sort changed, apply immediately and refresh caches
-                                if (pending == GCL_SK_Prefix || pending == GCL_SK_Sort) {
+                                // If Prefix, Sort or compacting changed, apply immediately and refresh caches
+                                if (pending == GCL_SK_Prefix || pending == GCL_SK_Sort || pending == GCL_SK_Compact) {
                                     const bool sortTurnedOff =
                                         (pending == GCL_SK_Sort && prevCatsort != 0 && gclCfg.catsort == 0);
                                     const bool forceStripNumbers = sortTurnedOff;
@@ -1508,8 +1518,8 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                     patchCategoryCacheFromSettings(forceStripNumbers);
                                     refreshGclFilterFile();
 
-                                    if (gclCfg.mode == 2 && !applyFoldersModeEbootNameLimits()) {
-                                        drawMessage("Folders mode rename failed", COLOR_RED);
+                                    if (gclIsFolderMode(gclCfg.mode) && !applyFoldersModeEbootNameLimits()) {
+                                        drawMessage(TR("in_folders_mode_rename_failed", "Folders mode rename failed"), COLOR_RED);
                                         sceKernelDelayThread(700*1000);
                                     }
                                 }
@@ -1568,7 +1578,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                         } else if (choice == 1) {
                             finishOrderExit(target);
                         }
-                        // Cancel (including Circle) leaves the order and selection intact.
+                        // Circle (Close) leaves the order and selection intact.
                     } else if (menuContext == MC_ContentOps) {
                         // 0=Move,1=Copy,2=Hide/Unhide,3=Delete
                         if (choice == 0)      requestOrderExit(OE_Move);
@@ -1586,7 +1596,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                             hidePaths = stripTurboGrafxPaths(hidePaths);
 
                             if (hidePaths.empty()) {
-                                msgBox = new MessageBox("Nothing to hide/unhide.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_nothing_to_hide_unhide", "Nothing to hide/unhide."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                             } else {
                                 int hiddenCount = 0, unhiddenCount = 0;
                                 for (const auto& p : hidePaths) {
@@ -1596,17 +1606,21 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 const bool hideInXmb = (unhiddenCount >= hiddenCount);
                                 setGameHiddenForPaths(hidePaths, hideInXmb);
                                 const int count = (int)hidePaths.size();
-                                const char* verb = hideInXmb ? "Hidden" : "Unhidden";
-                                char msg[96];
-                                snprintf(msg, sizeof(msg), "%s %d %s.", verb, count, (count == 1) ? "app" : "apps");
+                                const char* fmt = hideInXmb
+                                    ? ((count == 1) ? TR("in_hidden_n_app", "Hidden %d app.")
+                                                    : TR("in_hidden_n_apps", "Hidden %d apps."))
+                                    : ((count == 1) ? TR("in_unhidden_n_app", "Unhidden %d app.")
+                                                    : TR("in_unhidden_n_apps", "Unhidden %d apps."));
+                                char msg[160];
+                                snprintf(msg, sizeof(msg), fmt, count);
                                 drawMessage(msg, hideInXmb ? COLOR_CYAN : COLOR_GREEN);
                                 sceKernelDelayThread(600*1000);
                             }
                         } else if (choice == 3) {
                             // (existing content delete flow)
                             if (selectionIncludesCurrentAppFolder()) {
-                                msgBox = new MessageBox("Can't delete the currently-running app.", okIconTexture,
-                                                        SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_cant_delete_running_app", "Can't delete the currently-running app."), okIconTexture,
+                                                        SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                                 continue;
                             }
 
@@ -1625,16 +1639,19 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                             }
 
                             if (delPaths.empty()) {
-                                msgBox = new MessageBox("Nothing to delete.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_nothing_to_delete", "Nothing to delete."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                             } else {
                                 const int count = (int)delPaths.size();
-                                const char* title = (count == 1) ? "Delete App" : "Delete Apps";
-                                char subtitle[96];
+                                const char* title = (count == 1) ? TR("in_delete_app_title", "Delete App")
+                                                                 : TR("in_delete_apps_title", "Delete Apps");
+                                char subtitle[160];
                                 snprintf(subtitle, sizeof(subtitle),
-                                         "Delete %d %s?", count, (count == 1) ? "app" : "apps");
+                                         (count == 1) ? TR("in_delete_n_app_q", "Delete %d app?")
+                                                      : TR("in_delete_n_apps_q", "Delete %d apps?"),
+                                         count);
                                 msgBoxOwnedText = std::string(title) + "\n" + subtitle;
                                 msgBox = new MessageBox(msgBoxOwnedText.c_str(), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT,
-                                                        0.9f, 15, "Confirm",
+                                                        0.9f, 15, TR("in_confirm", "Confirm"),
                                                         10, 18, 82, 9,
                                                         240, 75);
                                 msgBox->setOkAlignLeft(true);
@@ -1643,7 +1660,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 msgBox->setOkTextOffset(-2, -1);
                                 msgBox->setSubtitleStyle(0.7f, 0xFFBBBBBB);
                                 msgBox->setSubtitleGapAdjust(-6);
-                                msgBox->setCancel(circleIconTexture, "Cancel", PSP_CTRL_CIRCLE);
+                                msgBox->setCancel(circleIconTexture, TR("common_cancel", "Cancel"), PSP_CTRL_CIRCLE);
                                 opSrcPaths = delPaths; opSrcKinds = delKinds;
                                 actionMode = AM_None;
                                 opPhase    = OP_Confirm;
@@ -1654,17 +1671,20 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
 // MC_CategoryOps: 0=New, 1=Hide/Unhide, 2=Delete
                         if (choice == 0) {
                             if (currentDeviceAtFoldersCategoryLimit()) {
-                                drawMessage("8 Folders max.", COLOR_RED);
+                                drawMessage(TR("in_8_folders_max", "8 Folders max."), COLOR_RED);
                                 sceKernelDelayThread(700*1000);
                                 continue;
                             }
                             // New category: OSK → create across roots
                             std::string typed;
-                            if (!promptTextOSK("New Category", "", 64, typed)) {
+                            if (!promptTextOSK(TR("in_osk_new_category", "New Category"), "", 64, typed)) {
                                 // cancelled → nothing
                             } else {
+                                // Compact off: keep a "##" they typed (if no other category has it)
+                                int typedNum = gclKeepTypedNumbers() ? extractLeadingXXAfterOptionalCAT(typed.c_str()) : 0;
                                 // Treat as BASE name (strip any CAT_/XX they typed)
                                 typed = sanitizeFilename(stripCategoryPrefixes(typed));
+                                if (typedNum > 0 && categoryNumberTakenByOther(currentDevice, typedNum, typed, typed)) typedNum = 0;
                                 // "Uncategorized" is the app's built-in entry, and ISO/VIDEO is the UMD Video folder
                                 // (never a category); a category by either name collides with them.
                                 if (!strcasecmp(typed.c_str(), "Uncategorized") || !strcasecmp(typed.c_str(), "VIDEO")) {
@@ -1672,13 +1692,13 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                     continue;
                                 }
                                 if (isBlacklistedBaseNameFor(currentDevice, typed)) {
-                                    drawMessage("Blacklisted name", COLOR_RED);
+                                    drawMessage(TR("in_blacklisted_name", "Blacklisted name"), COLOR_RED);
                                     sceKernelDelayThread(600*1000);
                                     continue;
                                 }
 
-                                const char* createText = "Creating...";
-                                const char* returnText = "Returning...";
+                                const char* createText = TR("in_creating", "Creating...");
+                                const char* returnText = "Returning...";  // width reference only (not shown)
                                 const float popScale = 1.0f;
                                 const int popPadX = 10;
                                 const int popPadY = 24;
@@ -1691,7 +1711,8 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 const int popPanelH = popPadY + popLineH + popBottom - 24;
                                 const int popWrapTweak = 32;
                                 const int popForcedPxPerChar = 8;
-                                const int createPanelW = popPanelW + 4;
+                                const int createPanelW = trStatusPanelW(popPanelW + 4, popScale,
+                                                                        "Creating...", createText);
                                 const int createPanelH = popPanelH;
                                 msgBox = new MessageBox(createText, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT,
                                                         popScale, 0, "", popPadX, popPadY,
@@ -1700,7 +1721,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 renderOneFrame();
 
                                 // Create as BASE across roots…
-                                createCategoryDirs(currentDevice, typed);
+                                createCategoryDirs(currentDevice, typedNum > 0 ? formatCategoryNameFromBase(typed, typedNum) : typed);
                                 // Apply CAT_/XX scheme to category directories
                                 enforceCategorySchemeForDevice(currentDevice);
 
@@ -1739,51 +1760,50 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                     const int visible = categoryVisibleRows();
                                     scrollOffset = (idx >= visible) ? (idx - visible + 1) : 0;
                                 }
-                                drawMessage("Category created", COLOR_GREEN);
+                                drawMessage(TR("in_category_created", "Category created"), COLOR_GREEN);
                                 sceKernelDelayThread(600*1000);
                             }
 
                         } else if (choice == 1) {
                             if (selectedIndex < 0 || selectedIndex >= (int)entries.size() ||
                                 isCategoryRowLocked(selectedIndex)) {
-                                msgBox = new MessageBox("Pick a category folder.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_pick_a_category_folder", "Pick a category folder."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                             } else {
                                 const char* nm = entries[selectedIndex].d_name;
                                 const std::string base = stripCategoryPrefixes(nm);
                                 const bool hideInXmb = !isFilteredBaseName(base);
                                 setCategoryHidden(nm, hideInXmb);
-                                const char* verb = hideInXmb ? "Hidden" : "Unhidden";
-                                char msg[96];
-                                snprintf(msg, sizeof(msg), "%s category in XMB.", verb);
-                                drawMessage(msg, hideInXmb ? COLOR_CYAN : COLOR_GREEN);
+                                drawMessage(hideInXmb ? TR("in_hidden_category_in_xmb", "Hidden category in XMB.")
+                                                      : TR("in_unhidden_category_in_xmb", "Unhidden category in XMB."),
+                                            hideInXmb ? COLOR_CYAN : COLOR_GREEN);
                                 sceKernelDelayThread(600*1000);
                             }
                         } else if (choice == 2) {
                             // Delete category: count games first and confirm
                             if (selectedIndex < 0 || selectedIndex >= (int)entries.size()) {
-                                msgBox = new MessageBox("No category selected.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_no_category_selected", "No category selected."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                             } else if (isCategoryRowLocked(selectedIndex)) {
                                 // Don't allow deleting "Category Settings" or "Uncategorized"
-                                msgBox = new MessageBox("Pick a category folder.", okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_pick_a_category_folder", "Pick a category folder."), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                             } else if (isCurrentExecCategoryRow(entries[selectedIndex].d_name)) {
-                                msgBox = new MessageBox("Can't delete the category containing the currently-running app.", okIconTexture,
-                                                        SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, "OK", 16, 18, 8, 14);
+                                msgBox = new MessageBox(TR("in_cant_delete_running_app_category", "Can't delete the category containing the currently-running app."), okIconTexture,
+                                                        SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 20, TR("common_ok", "OK"), 16, 18, 8, 14);
                             } else {
                                 std::string cat = entries[selectedIndex].d_name;
 
                                 int games = countGamesInCategory(currentDevice, cat);
-                                char subtitle[128];
+                                char subtitle[256];
                                 if (games > 0) {
                                     snprintf(subtitle, sizeof(subtitle),
-                                             "%d app(s) are in this category and will be deleted.",
+                                             TR("in_del_cat_n_apps", "%d app(s) are in this category and will be deleted."),
                                              games);
                                 } else {
-                                    snprintf(subtitle, sizeof(subtitle),
-                                             "Delete empty category?");
+                                    snprintf(subtitle, sizeof(subtitle), "%s",
+                                             TR("in_del_cat_empty_q", "Delete empty category?"));
                                 }
-                                msgBoxOwnedText = std::string("Delete Category\n") + subtitle;
+                                msgBoxOwnedText = std::string(TR("in_delete_category_title", "Delete Category")) + "\n" + subtitle;
                                 msgBox = new MessageBox(msgBoxOwnedText.c_str(), okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT,
-                                                        0.9f, 15, "Confirm",
+                                                        0.9f, 15, TR("in_confirm", "Confirm"),
                                                         10, 18, 82, 9,
                                                         240, 90);
                                 msgBox->setOkAlignLeft(true);
@@ -1792,7 +1812,7 @@ When "Category prefix" is enabled, use this blacklist to block certain folders f
                                 msgBox->setOkTextOffset(-2, -1);
                                 msgBox->setSubtitleStyle(0.7f, 0xFFBBBBBB);
                                 msgBox->setSubtitleGapAdjust(-6);
-                                msgBox->setCancel(circleIconTexture, "Cancel", PSP_CTRL_CIRCLE);
+                                msgBox->setCancel(circleIconTexture, TR("common_cancel", "Cancel"), PSP_CTRL_CIRCLE);
 
                                 // Reuse the confirm-close hook, sentinel device + stash cat in opDestCategory
                                 actionMode = AM_None;

@@ -1,4 +1,5 @@
 #include "kfe_app_preamble.h"
+#include "kfe_app_i18n.h"
 #include "kfe_app_types.h"
 #include "kfe_app_class_ui.h"
 #include "kfe_app_class_osk_rename.h"

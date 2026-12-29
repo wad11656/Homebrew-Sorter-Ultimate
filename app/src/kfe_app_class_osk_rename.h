@@ -4,6 +4,28 @@
         for (unsigned char c : u8) u16.push_back((SceWChar16)c);
         u16.push_back(0);
     }
+    // Real UTF-8 decode, for text we show (the OSK title, which may be a
+    // translation). Names keep the byte-for-byte mapping above so they round-trip.
+    static void utf8TextToUtf16(const char* u8, std::vector<SceWChar16>& u16) {
+        u16.clear();
+        const unsigned char* p = (const unsigned char*)(u8 ? u8 : "");
+        while (*p) {
+            unsigned c = *p, cp = c, n = 0;
+            if      ((c & 0xE0) == 0xC0) { n = 1; cp = c & 0x1F; }
+            else if ((c & 0xF0) == 0xE0) { n = 2; cp = c & 0x0F; }
+            else if ((c & 0xF8) == 0xF0) { n = 3; cp = c & 0x07; }
+            unsigned k = 1;
+            for (; k <= n; ++k) {
+                if ((p[k] & 0xC0) != 0x80) break;
+                cp = (cp << 6) | (p[k] & 0x3F);
+            }
+            if (k <= n) { cp = c; n = 0; }       // malformed: take the byte as is
+            if (cp > 0xFFFF) cp = '?';          // outside the BMP: no surrogates here
+            u16.push_back((SceWChar16)cp);
+            p += n + 1;
+        }
+        u16.push_back(0);
+    }
     static std::string utf16ToUtf8(const SceWChar16* u16) {
         std::string out; if (!u16) return out;
         while (*u16) { out.push_back((char)(*u16 & 0xFF)); ++u16; }
@@ -28,7 +50,7 @@
 
         SceUtilityOskData data{};
         std::vector<SceWChar16> title16, init16;
-        utf8ToUtf16(titleUtf8 ? titleUtf8 : "Rename", title16);
+        utf8TextToUtf16(titleUtf8 ? titleUtf8 : TR("common_rename", "Rename"), title16);
         utf8ToUtf16(initialUtf8 ? initialUtf8 : "",    init16);
         std::vector<SceWChar16>& out16 = oskOutBuf();
         out16.assign(maxChars + 1, 0);
@@ -72,7 +94,7 @@
         params.data                = &data;
 
         if (sceUtilityOskInitStart(&params) < 0) {
-            drawMessage("OSK init failed", COLOR_RED);
+            drawMessage(TR("osk_init_failed", "OSK init failed"), COLOR_RED);
             sceKernelDelayThread(800*1000);
             return false;
         }
@@ -124,7 +146,7 @@
         renderOneFrame();
 
         if (timedOut) {
-            drawMessage("Keyboard failed to open", COLOR_RED);
+            drawMessage(TR("osk_keyboard_failed", "Keyboard failed to open"), COLOR_RED);
             sceKernelDelayThread(1200*1000);
             return false;
         }
@@ -192,10 +214,10 @@
 
             int categoryMaxChars = 64;
             std::string initialCategoryName = oldDisplay;
-            if (gclCfg.mode == 2) {
+            if (gclIsFolderMode(gclCfg.mode)) {
                 categoryMaxChars = maxCategoryBaseCharsForFoldersMode(currentDevice, oldDisplay);
                 if (categoryMaxChars < 1) {
-                    drawMessage("Category folder too long", COLOR_RED);
+                    drawMessage(TR("osk_category_folder_too_long", "Category folder too long"), COLOR_RED);
                     sceKernelDelayThread(700*1000);
                     return;
                 }
@@ -206,15 +228,26 @@
             }
 
             std::string typed;
-            if (!promptTextOSK("Rename Category", initialCategoryName.c_str(), categoryMaxChars, typed)) return;
+            if (!promptTextOSK(TR("osk_rename_category", "Rename Category"), initialCategoryName.c_str(), categoryMaxChars, typed)) return;
 
+            // Compact off: keep the "##" they typed, or the category's own number when they typed none
+            const int oldNum = extractLeadingXXAfterOptionalCAT(oldDisplay.c_str());
+            int keepNum = 0;
+            if (gclKeepTypedNumbers()) {
+                keepNum = extractLeadingXXAfterOptionalCAT(typed.c_str());
+                if (keepNum == 0) keepNum = oldNum;
+            }
             // Treat user input as a BASE name (strip CAT_/XX if they typed it)
             typed = sanitizeFilename(stripCategoryPrefixes(typed));
-            if (gclCfg.mode == 2 && (int)typed.size() > categoryMaxChars) {
+            if (gclIsFolderMode(gclCfg.mode) && (int)typed.size() > categoryMaxChars) {
                 typed = typed.substr(0, (size_t)categoryMaxChars);
             }
-            // If base didn’t change, nothing to do
-            if (stripCategoryPrefixes(oldDisplay) == typed) return;
+            if (keepNum > 0 && keepNum != oldNum &&
+                categoryNumberTakenByOther(currentDevice, keepNum, stripCategoryPrefixes(oldDisplay), typed)) {
+                keepNum = oldNum;   // that number is another category's
+            }
+            // If neither the base nor the number changed, nothing to do
+            if (stripCategoryPrefixes(oldDisplay) == typed && (keepNum == 0 || keepNum == oldNum)) return;
             // "Uncategorized" is the app's built-in entry, and ISO/VIDEO is the UMD Video folder (never a
             // category); a category by either name collides with them.
             if (!strcasecmp(typed.c_str(), "Uncategorized") || !strcasecmp(typed.c_str(), "VIDEO")) {
@@ -222,18 +255,19 @@
                 return;
             }
             if (isBlacklistedBaseNameFor(currentDevice, typed)) {
-                drawMessage("Blacklisted name", COLOR_RED);
+                drawMessage(TR("osk_blacklisted_name", "Blacklisted name"), COLOR_RED);
                 sceKernelDelayThread(700*1000);
                 return;
             }
 
-            const char* renameText = "Renaming...";
-            const char* returnText = "Returning...";
+            const char* renameText = TR("osk_renaming", "Renaming...");
+            const char* returnText = "Returning...";  // width reference only (not shown)
             const float popScale = 1.0f;
             const int popPadX = 10;
             const int popPadY = 24;
             const int popLineH = (int)(24.0f * popScale + 0.5f);
-            const float popTextW = measureTextWidth(popScale, returnText);
+            const float popTextW = std::max(measureTextWidth(popScale, returnText),
+                                            measureTextWidth(popScale, renameText));
             const int popExtraW = 4;
             int popPanelW = (int)(popTextW + popPadX * 2 + popExtraW + 0.5f);
             popPanelW -= 6;
@@ -256,7 +290,9 @@
             // If Sort is ON and the base starts with two digits, use a temporary "00" prefix so we don't
             // accidentally strip those digits as a sort number during enforcement.
             std::string renameTo = typed;
-            if (gclCfg.catsort && hasTwoDigitsAfter(renameTo.c_str())) {
+            if (keepNum > 0) {
+                renameTo = formatCategoryNameFromBase(typed, keepNum);
+            } else if (gclCfg.catsort && hasTwoDigitsAfter(renameTo.c_str())) {
                 char tmpNum[8];
                 snprintf(tmpNum, sizeof(tmpNum), "%02d", 0);
                 renameTo = gclCfg.prefix
@@ -380,7 +416,8 @@
                 scrollOffset = (idx >= visible) ? (idx - visible + 1) : 0;
             }
 
-            drawMessage(anyOk && !anyFail ? "Category renamed" : (anyOk ? "Some renamed" : "Rename failed"),
+            drawMessage(anyOk && !anyFail ? TR("osk_category_renamed", "Category renamed")
+                        : (anyOk ? TR("osk_some_renamed", "Some renamed") : TR("osk_rename_failed", "Rename failed")),
                         anyOk ? COLOR_GREEN : COLOR_RED);
             sceKernelDelayThread(600*1000);
 
@@ -413,14 +450,14 @@
             std::string initial = base;
             int ebootMaxBytes = 31;
             if (gi.kind == GameItem::EBOOT_FOLDER) {
-                if (gclCfg.mode == 2) {
+                if (gclIsFolderMode(gclCfg.mode)) {
                     std::string parentCategory = parseCategoryFromFullPath(gi.path, gi.kind);
                     if (!parentCategory.empty() && !strcasecmp(parentCategory.c_str(), "Uncategorized")) {
                         parentCategory.clear();
                     }
-                    ebootMaxBytes = GCL_FOLDERS_MAX_PATH_NAME_SUM - (int)parentCategory.size();
+                    ebootMaxBytes = gclFoldersMaxNameSum() - (int)parentCategory.size();
                     if (ebootMaxBytes < 1) {
-                        drawMessage("Category folder too long", COLOR_RED);
+                        drawMessage(TR("osk_category_folder_too_long", "Category folder too long"), COLOR_RED);
                         sceKernelDelayThread(700*1000);
                         return;
                     }
@@ -428,7 +465,7 @@
                 maxChars = ebootMaxBytes;
                 if ((int)initial.size() > ebootMaxBytes) initial = initial.substr(0, ebootMaxBytes);
             }
-            if (!promptTextOSK("Rename", initial.c_str(), maxChars, typed)) return;
+            if (!promptTextOSK(TR("common_rename", "Rename"), initial.c_str(), maxChars, typed)) return;
             if (gi.kind == GameItem::EBOOT_FOLDER && (int)typed.size() > ebootMaxBytes) {
                 typed = typed.substr(0, ebootMaxBytes);
             }
@@ -466,7 +503,7 @@
             SceIoStat tmp{};
             if (sceIoGetstat(newPath.c_str(), &tmp) >= 0) {
                 if (strcasecmp(newPath.c_str(), gi.path.c_str()) != 0) {
-                    drawMessage("Name exists", COLOR_RED);
+                    drawMessage(TR("osk_name_exists", "Name exists"), COLOR_RED);
                     sceKernelDelayThread(700*1000);
                     return;
                 }
@@ -474,13 +511,14 @@
 
             bool wasChecked = (checked.find(gi.path) != checked.end());
 
-            const char* renameText = "Renaming...";
-            const char* returnText = "Returning...";
+            const char* renameText = TR("osk_renaming", "Renaming...");
+            const char* returnText = "Returning...";  // width reference only (not shown)
             const float popScale = 1.0f;
             const int popPadX = 10;
             const int popPadY = 24;
             const int popLineH = (int)(24.0f * popScale + 0.5f);
-            const float popTextW = measureTextWidth(popScale, returnText);
+            const float popTextW = std::max(measureTextWidth(popScale, returnText),
+                                            measureTextWidth(popScale, renameText));
             const int popExtraW = 4;
             int popPanelW = (int)(popTextW + popPadX * 2 + popExtraW + 0.5f);
             popPanelW -= 6;
@@ -498,7 +536,7 @@
                 int rc = renamePathCaseAware(gi.path, newPath);
                 if (rc < 0) {
                     delete msgBox; msgBox = nullptr;
-                    drawMessage("Rename failed", COLOR_RED);
+                    drawMessage(TR("osk_rename_failed", "Rename failed"), COLOR_RED);
                     sceKernelDelayThread(700*1000);
                     return;
                 }
@@ -582,7 +620,7 @@
 
                 // Re-select the renamed item; ensureSelectionIcon() will snap the carried ICON0 into place.
                 selectByPath(keepPath);
-                drawMessage("Renamed", COLOR_GREEN);
+                drawMessage(TR("osk_renamed", "Renamed"), COLOR_GREEN);
                 sceKernelDelayThread(600*1000);
 
                 // NOW dismiss the "Renaming..." modal

@@ -2,6 +2,8 @@
 // --- static member definitions (moved out of class) ---
 KernelFileExplorer::GclConfig KernelFileExplorer::gclCfg = {0,0,0,0,0};
 bool KernelFileExplorer::gclCfgLoaded = false;
+bool KernelFileExplorer::gclCompactNumbers = true;
+bool KernelFileExplorer::gclCompactLoaded = false;
 std::unordered_map<std::string, std::vector<std::string>> KernelFileExplorer::gclBlacklistMap;
 std::unordered_map<std::string, std::vector<std::string>> KernelFileExplorer::gclPendingUnblacklistMap;
 std::unordered_map<std::string, std::vector<std::string>> KernelFileExplorer::gclCategoryFilterMap;
@@ -50,6 +52,9 @@ int RunKernelFileExplorer(const char* execPath) {
     logf("boot: SetupCallbacks");
     SetupCallbacks();
 
+    kfei18n::load(baseDir);
+    logf("boot: language=%s", kfei18n::languageCode());
+
     auto logTex = [](const char* label, const std::string& p, Texture* t) {
         logf("boot: load %s %s -> %p", label, p.c_str(), (void*)t);
     };
@@ -75,6 +80,7 @@ int RunKernelFileExplorer(const char* execPath) {
     std::string folderGrayPath = baseDir + "resources/folder_grayscale.png";
     std::string catSettingsPath = baseDir + "resources/categoriessettings_15h.png";
     std::string blacklistPath = baseDir + "resources/blacklist.png";
+    std::string compactPath = baseDir + "resources/compact.png";
     std::string lPath      = baseDir + "resources/L.png";
     std::string rPath      = baseDir + "resources/R.png";
     std::string memSmallPath = baseDir + "resources/memcard_small.png";
@@ -114,6 +120,7 @@ int RunKernelFileExplorer(const char* execPath) {
     catFolderIconGray = texLoadPNG(folderGrayPath.c_str()); logTex("cat_folder_gray", folderGrayPath, catFolderIconGray);
     catSettingsIcon   = texLoadPNG(catSettingsPath.c_str()); logTex("cat_settings", catSettingsPath, catSettingsIcon);
     blacklistIcon     = texLoadPNG(blacklistPath.c_str()); logTex("blacklist", blacklistPath, blacklistIcon);
+    compactIcon       = texLoadPNG(compactPath.c_str()); logTex("compact", compactPath, compactIcon);
     lIconTexture      = texLoadPNG(lPath.c_str()); logTex("L", lPath, lIconTexture);
     rIconTexture      = texLoadPNG(rPath.c_str()); logTex("R", rPath, rIconTexture);
     memcardSmallIcon  = texLoadPNG(memSmallPath.c_str()); logTex("mem_small", memSmallPath, memcardSmallIcon);

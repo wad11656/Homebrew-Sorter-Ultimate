@@ -4,8 +4,10 @@
 
 #include <pspctrl.h>
 #include <intraFont.h>
+#include "kfe_font_chain.h"
 #include <string>
 #include <cstddef>
+#include <vector>
 #include "Texture.h"
 
 struct MBAnimFrame {
@@ -105,6 +107,17 @@ private:
     Texture* _inlineIcon = nullptr;
     const char* _inlineToken = nullptr;
     bool _underlineComparators = false;
+
+    // Pixel-measured wrap for CJK text, cached (measuring every frame is slow).
+    std::string _wrapSrc;
+    int _wrapSrcW = -1;
+    float _wrapScaleKey = -1.0f;   // text/subtitle scales the cached lines were made for
+    bool  _grewToFit = false;      // height already grown for the wrapped lines
+    const char* _tokenFitSrc = nullptr;   // icon-led lines: widened/fitted for this text
+    float _tokenFit = 1.0f;
+    float _statusFit = 1.0f;       // status box text scale when wider than the screen allows
+    float _titleFit = 1.0f;        // title drawn at this fraction when wider than the panel
+    std::vector<std::string> _wrapLines;
 
     // ---- Animation state ----
     const MBAnimFrame* _animFrames = nullptr;

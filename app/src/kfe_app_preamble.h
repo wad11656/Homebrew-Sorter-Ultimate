@@ -55,6 +55,7 @@
 #include <pspthreadman.h>   // thread priority tweaks
 #include <kubridge.h>
 #include <intraFont.h>
+#include "kfe_font_chain.h"
 #include <pspusb.h>
 #include <pspusbstor.h>
 
@@ -584,6 +585,7 @@ static Texture* catFolderIcon = nullptr;
 static Texture* catFolderIconGray = nullptr;
 static Texture* catSettingsIcon = nullptr;
 static Texture* blacklistIcon = nullptr;
+static Texture* compactIcon = nullptr;
 static Texture* lIconTexture = nullptr;
 static Texture* rIconTexture = nullptr;
 // Device icons for header (11px tall)

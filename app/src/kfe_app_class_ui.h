@@ -86,12 +86,11 @@ private:
         pendingOrderExit = target;
         menuContext = MC_SaveOrder;
         std::vector<FileOpsItem> choices = {
-            { "Save Order Changes", false },
-            { "Discard Order Changes", false },
-            { "Cancel", false }
+            { TR("ui_save_order_changes", "Save Order Changes"), false },
+            { TR("ui_discard_order_changes", "Discard Order Changes"), false }
         };
-        fileMenu = new FileOpsMenu("Save list order?", choices,
-                                   SCREEN_WIDTH, SCREEN_HEIGHT, 270, 137, 4);
+        fileMenu = new FileOpsMenu(TR("ui_save_list_order_q", "Save list order?"), choices,
+                                   SCREEN_WIDTH, SCREEN_HEIGHT, 270, 119, 4);
         SceCtrlData now{}; sceCtrlReadBufferPositive(&now, 1);
         fileMenu->primeButtons(now.Buttons);
         inputWaitRelease = true;
@@ -179,9 +178,23 @@ private:
     static std::unordered_map<std::string, std::vector<std::string>> gclGameFilterMap;       // key: filter root ("ms0:/", "ef0:/")
     static bool gclFiltersLoaded;
     static bool gclFiltersScrubbed;
-    static constexpr int GCL_FOLDERS_MAX_CATEGORIES = 8;
-    static constexpr int GCL_FOLDERS_MAX_PATH_NAME_SUM = 30;
+    // Category modes 2 and 3 are both Folders modes: "Folders" and "Folders (w/ EBOOT media)".
+    static inline bool gclIsFolderMode(uint32_t m) { return m == 2 || m == 3; }
+    // The bundled Categories Lite on 6.60/6.61 lifts the stock game_plugin's Folders-mode
+    // limits (8 folders; 30 characters for "category" + "entry") and adds "Folders (w/ EBOOT
+    // media)". A legacy plugin, or any other firmware, keeps the old limits and has no media mode.
+    static bool gclFirmware66x() {
+        const int fw = sceKernelDevkitVersion();
+        return fw >= 0x06060010 && fw < 0x06070010;
+    }
+    bool gclBundledPluginExtras() const { return !gclLegacyMode && gclFirmware66x(); }
+    int gclFoldersMaxCategories() const { return gclBundledPluginExtras() ? 0x7FFFFFFF : 8; }
+    int gclFoldersMaxNameSum() const { return gclBundledPluginExtras() ? 126 : 30; }
     static inline bool blacklistActive() { return gclCfg.prefix != 0; }
+    // "Compact Category Numbers": keep the "##" sort numbers 01..N with no gaps (default on).
+    // Saved in compact_category_numbers.txt next to the EBOOT; read on first use.
+    static bool gclCompactNumbers;
+    static bool gclCompactLoaded;
     static bool hasCaseInsensitiveName(const std::vector<std::string>& names, const std::string& needle) {
         for (const auto& name : names) {
             if (!strcasecmp(name.c_str(), needle.c_str())) return true;
@@ -334,7 +347,7 @@ private:
                 if (rootLabel.rfind("PSP/GAME", 0) == 0) {
                     const int categoryLen = folderModeCategoryNameLenForSettings(baseName, prefixSetting, catsortSetting);
                     if (!hasTrimConflict &&
-                        !folderModeCanAssignUniqueTrimmedNamesInPath(subAbs, GCL_FOLDERS_MAX_PATH_NAME_SUM - categoryLen)) {
+                        !folderModeCanAssignUniqueTrimmedNamesInPath(subAbs, gclFoldersMaxNameSum() - categoryLen)) {
                         hasTrimConflict = true;
                         state.hasTooLongCategory = true;
                         state.tooLongCategoryName = baseName;
@@ -357,7 +370,7 @@ private:
             for (const auto& info : seenCats) {
                 const int categoryLen = folderModeCategoryNameLenForSettings(info.baseName, prefixSetting, catsortSetting);
                 if (!state.hasTooLongCategory &&
-                    categoryLen + info.longestChildLen > GCL_FOLDERS_MAX_PATH_NAME_SUM) {
+                    categoryLen + info.longestChildLen > gclFoldersMaxNameSum()) {
                     state.hasTooLongCategory = true;
                     state.tooLongCategoryName = info.baseName;
                 }
@@ -369,12 +382,15 @@ private:
                                                        uint32_t prefixSetting = gclCfg.prefix,
                                                        uint32_t catsortSetting = gclCfg.catsort) const {
         FolderModeConstraints constraints;
+        // The bundled plugin on 6.60/6.61 has no folder count limit, and only a 126-character
+        // one on names: don't spend a scan of every category folder on that.
+        if (gclBundledPluginExtras()) return constraints;
         std::vector<std::string> devices;
         collectFolderModeDevices(devices);
         for (const auto& dev : devices) {
             FolderModeDeviceState state = scanFolderModeStateForDevice(dev, uncSetting, prefixSetting, catsortSetting);
             const int effectiveCount = state.realCategoryCount + (state.uncEnabled ? 1 : 0);
-            if (effectiveCount > GCL_FOLDERS_MAX_CATEGORIES) {
+            if (effectiveCount > gclFoldersMaxCategories()) {
                 constraints.foldersAllowed = false;
                 constraints.overFolderLimit = true;
             }
@@ -389,26 +405,27 @@ private:
         return constraints;
     }
     bool uncategorizedChoiceExceedsFoldersLimit(uint32_t uncSetting) const {
+        if (gclBundledPluginExtras()) return false;   // no folder limit
         std::vector<std::string> devices;
         collectFolderModeDevices(devices);
         for (const auto& dev : devices) {
             FolderModeDeviceState state = scanFolderModeStateForDevice(dev, uncSetting);
             const int effectiveCount = state.realCategoryCount + (state.uncEnabled ? 1 : 0);
-            if (effectiveCount > GCL_FOLDERS_MAX_CATEGORIES) return true;
+            if (effectiveCount > gclFoldersMaxCategories()) return true;
         }
         return false;
     }
     bool currentDeviceAtFoldersCategoryLimit() const {
-        if (gclCfg.mode != 2) return false;
+        if (!gclIsFolderMode(gclCfg.mode) || gclBundledPluginExtras()) return false;
         FolderModeDeviceState state = scanFolderModeStateForDevice(currentDevice, gclCfg.uncategorized);
         const int effectiveCount = state.realCategoryCount + (state.uncEnabled ? 1 : 0);
-        return effectiveCount >= GCL_FOLDERS_MAX_CATEGORIES;
+        return effectiveCount >= gclFoldersMaxCategories();
     }
     int maxCategoryBaseCharsForFoldersMode(const std::string& dev, const std::string& categoryDisplayName) const {
-        if (gclCfg.mode != 2) return 64;
+        if (!gclIsFolderMode(gclCfg.mode) || gclBundledPluginExtras()) return 64;
 
         const std::string root = rootPrefix(dev);
-        if (root.empty() || categoryDisplayName.empty()) return GCL_FOLDERS_MAX_PATH_NAME_SUM - 1;
+        if (root.empty() || categoryDisplayName.empty()) return std::min(64, gclFoldersMaxNameSum() - 1);
 
         const char* gameRoots[] = {"PSP/GAME/","PSP/GAME150/"};
         int longestChildLen = 0;
@@ -430,7 +447,7 @@ private:
         const std::string baseName = stripCategoryPrefixes(categoryDisplayName);
         int prefixLen = (int)categoryDisplayName.size() - (int)baseName.size();
         if (prefixLen < 0) prefixLen = 0;
-        return GCL_FOLDERS_MAX_PATH_NAME_SUM - longestChildLen - prefixLen;
+        return std::min(64, gclFoldersMaxNameSum() - longestChildLen - prefixLen);
     }
     bool hasSameDeviceMoveCopyDestinationForCurrentSelection() const {
         const bool gclOn = (gclArkOn || gclProOn);
@@ -523,45 +540,13 @@ private:
             return;
         }
 
-        // 2) Build sorted base list and determine desired numbering range 1..N
+        // 2) Build sorted base list
         std::vector<std::string> baseList(baseSet.begin(), baseSet.end());
         std::sort(baseList.begin(), baseList.end(),
                 [](const std::string& a, const std::string& b){ return strcasecmp(a.c_str(), b.c_str()) < 0; });
-        const int N = (int)baseList.size();
 
-        // 3) Reserve valid existing numbers (dedupe), then fill the gaps for the rest
-        std::unordered_set<int> used;
-        std::map<std::string,int> reserved;  // base -> kept number
-        for (const auto& base : baseList){
-            auto it = baseExistingNums.find(base);
-            if (it == baseExistingNums.end()) continue;
-
-            // keep the smallest valid number within [1..N]
-            int keep = 0;
-            for (int n : it->second){
-                if (n >= 1 && n <= N) keep = (keep == 0) ? n : std::min(keep, n);
-            }
-            if (keep > 0 && !used.count(keep)) {
-                reserved[base] = keep;
-                used.insert(keep);
-            }
-        }
-
-        std::map<std::string,int> assigned = reserved;
-        if (gclCfg.catsort){
-            int next = 1;
-            for (const auto& base : baseList){
-                if (assigned.count(base)) continue;
-                while (next <= N && used.count(next)) ++next;
-                if (next > N) break;
-                assigned[base] = next;
-                used.insert(next);
-                ++next;
-            }
-        } else {
-            // Sorting off: numbers aren’t rendered, but keep map complete
-            for (const auto& base : baseList) if (!assigned.count(base)) assigned[base] = 0;
-        }
+        // 3) Number them (see assignCategoryNumbers)
+        std::map<std::string,int> assigned = assignCategoryNumbers(baseList, baseExistingNums);
 
         // Optional: use on-disk names as the source of truth (prevents cache drift if renames fail).
         std::unordered_map<std::string, std::string> diskNameByBase;
@@ -761,7 +746,7 @@ private:
     struct UsbPanelMetrics { int w; int pxPerChar; int wrapTweak; };
     UsbPanelMetrics usbPanelMetrics() {
         const float subScale = 0.7f;          // matches setSubtitleStyle below
-        const char* warnText = "Not compatible with Epinephrine <7.";
+        const char* warnText = TR("ui_usb_warn_epinephrine", "Not compatible with Epinephrine <7.");
         const int   padX     = 10;
         const int   rightPad = 8;             // breathing room after the final period
 
@@ -794,8 +779,16 @@ private:
     // Vita, so the warning (and its icon) would be untrue.
     static const char* usbWaitingMessage() {
         if (AdrUsbAvailable())
-            return "Connect to PC...\nMounting the Memory Stick on the host. Keep this screen open until you are done.";
-        return "Connect to PC...\nOn PSP Go, Bluetooth must be turned off in the System Settings.\n" KFE_WARN_TOKEN " Not compatible with Epinephrine <7.";
+            return TR("ui_usb_connect_adr", "Connect to PC...\nMounting the Memory Stick on the host. Keep this screen open until you are done.");
+        // MessageBox keeps the pointer: rebuild only when the language changes.
+        static std::string msg;
+        static int msgGen = -1;
+        if (msgGen != kfei18n::generation()) {
+            msg = std::string(TR("ui_usb_connect", "Connect to PC...\nOn PSP Go, Bluetooth must be turned off in the System Settings.")) +
+                  "\n" KFE_WARN_TOKEN " " + TR("ui_usb_warn_epinephrine", "Not compatible with Epinephrine <7.");
+            msgGen = kfei18n::generation();
+        }
+        return msg.c_str();
     }
 
     // Adrenaline v8 can expose a configured Vita System Storage location as
@@ -889,7 +882,140 @@ private:
         return base; // fallback (shouldn't happen immediately after enforcement)
     }
 
-    // Build the final folder name from a base + index according to current settings.
+    // The "##" each category base gets (0 = none: Sort is off). `existing` holds the numbers
+    // its folders carry now. Compact (the default): 01..N with no gaps -- a number already in
+    // 1..N is kept and the rest fill the gaps in alphabetical order. Not compact: every number
+    // already there (01-99) is kept, and a category without one goes after the highest.
+    // Either way all the folders of one base (ISO/, PSP/GAME/) share its number, and two bases
+    // never share one: the alphabetically first keeps it and the other is renumbered.
+    static std::map<std::string,int> assignCategoryNumbers(const std::vector<std::string>& baseList,
+                                                           const std::map<std::string, std::vector<int>>& existing) {
+        if (!gclCompactLoaded) gclLoadCompactSetting();
+        const bool compact = gclCompactNumbers;
+        const int most = compact ? (int)baseList.size() : 99;
+        std::set<int> used;
+        std::map<std::string,int> assigned;
+
+        for (const auto& base : baseList) {
+            auto it = existing.find(base);
+            if (it == existing.end()) continue;
+            int keep = 0;   // the smallest valid number this base has
+            for (int n : it->second) {
+                if (n >= 1 && n <= most) keep = (keep == 0) ? n : std::min(keep, n);
+            }
+            if (keep > 0 && !used.count(keep)) { assigned[base] = keep; used.insert(keep); }
+        }
+
+        if (!gclCfg.catsort) {
+            // Sorting off: numbers aren't rendered, but keep the map complete
+            for (const auto& base : baseList) if (!assigned.count(base)) assigned[base] = 0;
+            return assigned;
+        }
+
+        int next = (compact || used.empty()) ? 1 : *used.rbegin() + 1;
+        for (const auto& base : baseList) {
+            if (assigned.count(base)) continue;
+            while (next <= most && used.count(next)) ++next;
+            if (next > most && !compact) {
+                // past 99: take the lowest free number instead
+                next = 1;
+                while (next <= most && used.count(next)) ++next;
+            }
+            if (next > most) { assigned[base] = 0; continue; }
+            assigned[base] = next;
+            used.insert(next);
+            ++next;
+        }
+        return assigned;
+    }
+
+    // Sort on and Compact Category Numbers off: a "##" the user types in front of a category
+    // name (new or renamed) is kept instead of being replaced by the next free number.
+    static bool gclKeepTypedNumbers() {
+        if (!gclCompactLoaded) gclLoadCompactSetting();
+        return gclCfg.catsort != 0 && !gclCompactNumbers;
+    }
+
+    // Numbers for categories in a new on-screen order when Compact is off. `old` is each
+    // category's current number (0 = none) in the new order; the result rises strictly down the
+    // list within 01..99. The categories the user didn't move (the longest run still in rising
+    // order) keep their numbers whenever the order allows -- a 99 at the bottom stays 99. When
+    // the order can't allow it, as few of them as possible are renumbered, by as little as
+    // possible. The moved ones take the number nearest their old one that fits where they are
+    // now; one with no number takes the lowest that fits.
+    static std::vector<int> numbersKeepingOrder(const std::vector<int>& old) {
+        const int n = (int)old.size();
+        std::vector<int> out(n, 0);
+        if (n == 0) return out;
+        if (n > 99) { for (int i = 0; i < n; ++i) out[i] = i + 1; return out; }
+
+        // Which categories stayed put: those in a longest strictly rising run of old numbers.
+        // When more than one run is longest (a swap: either one could be the moved one), every
+        // category in any of them counts, so the cheaper reading wins below.
+        std::vector<int> upTo(n, 0), onFrom(n, 0);
+        int longest = 0;
+        for (int i = 0; i < n; ++i) {
+            if (old[i] < 1 || old[i] > 99) continue;
+            upTo[i] = 1;
+            for (int j = 0; j < i; ++j)
+                if (upTo[j] > 0 && old[j] < old[i] && upTo[j] + 1 > upTo[i]) upTo[i] = upTo[j] + 1;
+            if (upTo[i] > longest) longest = upTo[i];
+        }
+        for (int i = n - 1; i >= 0; --i) {
+            if (old[i] < 1 || old[i] > 99) continue;
+            onFrom[i] = 1;
+            for (int j = i + 1; j < n; ++j)
+                if (onFrom[j] > 0 && old[j] > old[i] && onFrom[j] + 1 > onFrom[i]) onFrom[i] = onFrom[j] + 1;
+        }
+        std::vector<bool> stayed(n, false);
+        for (int i = 0; i < n; ++i) stayed[i] = upTo[i] > 0 && upTo[i] + onFrom[i] - 1 == longest;
+
+        const long long INF = (long long)1 << 60;
+        auto cost = [&](int i, int v) -> long long {
+            if (old[i] <= 0) return 0;                      // no number yet: lowest that fits (ties go low)
+            const long long d = v > old[i] ? v - old[i] : old[i] - v;
+            if (!stayed[i]) return d;                       // moved: nearest its old number
+            return d ? 1000000 + d * 1000 : 0;              // stayed: renumber few, and by little
+        };
+        // best[i][v]: cheapest numbering of categories 0..i with category i on v (1..99)
+        std::vector<std::vector<long long>> best(n, std::vector<long long>(100, INF));
+        std::vector<std::vector<int>> from(n, std::vector<int>(100, 0));
+        for (int v = 1; v <= 99; ++v) best[0][v] = cost(0, v);
+        for (int i = 1; i < n; ++i) {
+            long long low = INF; int lowAt = 0;             // cheapest best[i-1][u] with u < v
+            for (int v = 2; v <= 99; ++v) {
+                if (best[i - 1][v - 1] < low) { low = best[i - 1][v - 1]; lowAt = v - 1; }
+                if (low < INF) { best[i][v] = low + cost(i, v); from[i][v] = lowAt; }
+            }
+        }
+        int v = 1;
+        for (int u = 1; u <= 99; ++u) if (best[n - 1][u] < best[n - 1][v]) v = u;
+        for (int i = n - 1; i >= 0; --i) { out[i] = v; v = from[i][v]; }
+        return out;
+    }
+
+    // Is sort number `n` already used on `dev` by a category other than `selfA` / `selfB`?
+    // Only folders carrying that number are looked at, so this stays cheap.
+    static bool categoryNumberTakenByOther(const std::string& dev, int n,
+                                           const std::string& selfA, const std::string& selfB) {
+        if (n <= 0) return false;
+        const char* roots[] = {"ISO/", "PSP/GAME/", "PSP/GAME150/"};
+        for (auto r : roots) {
+            const std::string absRoot = dev + std::string(r);
+            std::vector<std::string> subs;
+            listSubdirs(absRoot, subs);
+            for (auto& sub : subs) {
+                if (extractLeadingXXAfterOptionalCAT(sub.c_str()) != n) continue;
+                const std::string base = stripCategoryPrefixes(sub, true);
+                if (!strcasecmp(base.c_str(), selfA.c_str()) || !strcasecmp(base.c_str(), selfB.c_str())) continue;
+                if (isGameContentFolder(joinDirFile(absRoot, sub.c_str()))) continue;
+                if (isBlacklistedCategoryFolderNoRename(std::string(r), sub, absRoot)) continue;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Build the final folder name from a base + index according to current settings.
     static std::string formatCategoryNameFromBase(const std::string& base, int idx /*1-based*/){
         if (!strcasecmp(base.c_str(), "Uncategorized")) return "Uncategorized";
@@ -1125,49 +1251,13 @@ private:
 
         if (baseSet.empty()) return;
 
-        // 2) Build sorted base list and desired numbering range 1..N
+        // 2) Build sorted base list
         std::vector<std::string> baseList(baseSet.begin(), baseSet.end());
         std::sort(baseList.begin(), baseList.end(),
                 [](const std::string& a, const std::string& b){ return strcasecmp(a.c_str(), b.c_str()) < 0; });
-        const int N = (int)baseList.size();
 
-        // 3) Reserve already-numbered bases (unique, within 1..N). If duplicates or out-of-range → treat as unnumbered.
-        std::unordered_set<int> used;
-        std::map<std::string,int> reserved; // base -> number we will keep
-
-        // Choose a stable "keeper" for duplicates by alphabetical base.
-        for (const auto& base : baseList){
-            auto it = baseExistingNums.find(base);
-            if (it == baseExistingNums.end()) continue;
-            // prefer the smallest valid number present
-            int keep = 0;
-            for (int n : it->second){
-                if (n >= 1 && n <= N) keep = (keep == 0) ? n : (std::min(keep, n));
-            }
-            if (keep == 0) continue; // none valid; will be assigned later
-            // If number already used, we cannot keep it for this base (avoid duplicates)
-            if (!used.count(keep)) { reserved[base] = keep; used.insert(keep); }
-            // else: duplicate → this base becomes unnumbered (will be assigned later)
-        }
-
-        // 4) Assign numbers for all unnumbered bases, filling remaining 01..N in order.
-        std::map<std::string,int> assigned = reserved;
-        if (gclCfg.catsort){
-            int next = 1;
-            for (const auto& base : baseList){
-                if (assigned.count(base)) continue;
-                while (used.count(next) && next <= N) ++next;
-                if (next > N) break; // safety
-                assigned[base] = next;
-                used.insert(next);
-                ++next;
-            }
-        } else {
-            // Sorting disabled: numbers ignored by formatter, but keep map complete
-            for (const auto& base : baseList){
-                if (!assigned.count(base)) assigned[base] = 0;
-            }
-        }
+        // 3) Number them (see assignCategoryNumbers)
+        std::map<std::string,int> assigned = assignCategoryNumbers(baseList, baseExistingNums);
 
         // 5) For each root, normalize any present variants → desired formatted name
         for (auto &rp : roots){
@@ -1204,6 +1294,7 @@ private:
     intraFont*  font   = nullptr;
     intraFont*  fontJpn = nullptr;
     intraFont*  fontKr  = nullptr;
+    intraFont*  fontChn = nullptr;   // gb3s1518.bwfon, loaded only for a Chinese UI
     MessageBox* msgBox = nullptr;
     FileOpsMenu* fileMenu = nullptr;
     OptionListMenu* optMenu = nullptr;   // ← NEW: modal option picker
@@ -1232,7 +1323,17 @@ private:
     bool bulkSquareUncheck = false;
 
     // Which Categories Lite setting is currently being edited
-    enum GclSettingKey { GCL_SK_None = -1, GCL_SK_LowMem = 0, GCL_SK_Mode = 1, GCL_SK_Prefix = 2, GCL_SK_Uncat = 3, GCL_SK_Sort = 4, GCL_SK_Blacklist = 5 };
+    enum GclSettingKey { GCL_SK_None = -1, GCL_SK_LowMem = 0, GCL_SK_Mode = 1, GCL_SK_Prefix = 2, GCL_SK_Uncat = 3, GCL_SK_Sort = 4, GCL_SK_Blacklist = 5, GCL_SK_Compact = 6 };
+    // What each Categories Settings row is. The rows above the divider only show when they apply
+    // (Blacklist: CAT_ prefix on; Compact Category Numbers: Sort on), so rows are found by kind.
+    enum GclRowKind { GCL_ROW_Blacklist, GCL_ROW_Compact, GCL_ROW_Mode, GCL_ROW_Prefix, GCL_ROW_Uncat, GCL_ROW_Sort };
+    std::vector<int> gclRowKinds;
+    int gclTopRowCount = 0;   // rows above the divider
+    int gclRowKindAt(int i) const { return (i >= 0 && i < (int)gclRowKinds.size()) ? gclRowKinds[i] : -1; }
+    int gclRowIndexOf(int kind) const {
+        for (size_t i = 0; i < gclRowKinds.size(); ++i) if (gclRowKinds[i] == kind) return (int)i;
+        return -1;
+    }
     static GclSettingKey gclPending;
     bool gclBlacklistDirty = false;
     bool gclSettingsLowMemAtOpen = false;
@@ -1256,6 +1357,8 @@ private:
     unsigned long long catScrollStartUs = 0;
     int gameScrollIndex = -1;
     unsigned long long gameScrollStartUs = 0;
+    int gclSettingsScrollIndex = -1;                  // marquee on Game Categories Settings rows
+    unsigned long long gclSettingsScrollStartUs = 0;
 
     // Helper: is a visible row non-movable (header/footer)?
     bool isCategoryRowLocked(int row) const {
@@ -1315,11 +1418,11 @@ private:
     }
     const char* currentDeviceHeaderName() const {
         if (!currentDevice.empty()) {
-            if (!strncasecmp(currentDevice.c_str(), "ms0:", 4)) return "Memory Stick";
-            if (!strncasecmp(currentDevice.c_str(), "ef0:", 4)) return "System Storage";
+            if (!strncasecmp(currentDevice.c_str(), "ms0:", 4)) return TR("ui_memory_stick", "Memory Stick");
+            if (!strncasecmp(currentDevice.c_str(), "ef0:", 4)) return TR("ui_system_storage", "System Storage");
             return rootDisplayName(currentDevice.c_str());
         }
-        return "Memory Stick";
+        return TR("ui_memory_stick", "Memory Stick");
     }
     int categoryDisplayCount() const {
         int count = 0;
@@ -1384,23 +1487,26 @@ private:
 
     // Apply current on-screen order of categories to XX numbering and on-disk names.
     // - Skips "Uncategorized" entirely.
-    // - If catsort==ON: assigns 01..N in the exact visible order; renames CAT folders across roots.
+    // - If catsort==ON: Compact on assigns 01..N in the exact visible order; Compact off keeps every
+    //   number the new order allows (numbersKeepingOrder). Renames CAT folders across roots.
     // - If catsort==OFF: just patches the cache order (no XX, no renames).
     bool applyCategoryOrderAndPersist() {
         // 1) Build an ordered list of BASE names from the visible entries
         std::vector<std::string> orderedBases;
+        std::vector<int> orderedOldNums;   // each one's current "##" (0 = none)
         orderedBases.reserve(entries.size());
         for (int i = 0; i < (int)entries.size(); ++i) {
             const char* nm = entries[i].d_name;
             if (!strcasecmp(nm, kCatSettingsLabel)) continue;
             if (!strcasecmp(nm, "Uncategorized"))     continue;
             orderedBases.push_back(stripCategoryPrefixes(nm));
+            orderedOldNums.push_back(extractLeadingXXAfterOptionalCAT(nm));
         }
         if (orderedBases.empty()) return true;
 
         if (msgBox) { delete msgBox; msgBox = nullptr; }
-        const char* savingText = "Saving...";
-        const char* returnText = "Returning...";
+        const char* savingText = TR("sc_saving", "Saving...");
+        const char* returnText = TR("sc_returning", "Returning...");
         const float popScale = 1.0f;
         const int popPadX = 10;
         const int popPadY = 24;
@@ -1411,10 +1517,13 @@ private:
         popPanelW -= 6;
         popPanelW -= 27; // 20px narrower than the Returning modal
         if (popPanelW < 40) popPanelW = 40;
+        // A longer translation of "Saving..." still has to fit on one line.
+        const int popSaveMinW = (int)(measureTextWidth(popScale, savingText) + popPadX + 6 + 0.5f);
+        if (popPanelW < popSaveMinW) popPanelW = popSaveMinW;
         const int popBottom = 14;
         const int popPanelH = popPadY + popLineH + popBottom - 24;
-        const int popWrapTweak = 32;
         const int popForcedPxPerChar = 8;
+        const int popWrapTweak = std::max(32, (int)strlen(savingText) * popForcedPxPerChar);
         msgBox = new MessageBox(savingText, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT,
                                 popScale, 0, "", popPadX, popPadY, popWrapTweak, popForcedPxPerChar,
                                 popPanelW, popPanelH);
@@ -1422,7 +1531,12 @@ private:
 
         // 2) Make a base->index map according to the on-screen order
         std::map<std::string,int> assigned;
-        if (gclCfg.catsort) {
+        if (gclCfg.catsort && gclKeepTypedNumbers()) {
+            // Compact off: renumber only what the new order forces
+            const std::vector<int> nums = numbersKeepingOrder(orderedOldNums);
+            for (size_t i = 0; i < orderedBases.size(); ++i)
+                assigned[orderedBases[i]] = nums[i];
+        } else if (gclCfg.catsort) {
             for (size_t i = 0; i < orderedBases.size(); ++i)
                 assigned[orderedBases[i]] = (int)i + 1; // 01..N visual order
         } else {
@@ -1479,9 +1593,9 @@ private:
         if (!allSaved) {
             markAllDevicesDirty();
             delete msgBox;
-            msgBox = new MessageBox("Could not save every category's order.\nPlease retry before leaving this list.",
+            msgBox = new MessageBox(TR("ui_cat_order_save_failed", "Could not save every category's order.\nPlease retry before leaving this list."),
                                     okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT,
-                                    0.9f, 15, "OK");
+                                    0.9f, 15, TR("common_ok", "OK"));
             return false;
         }
 
@@ -1777,7 +1891,7 @@ private:
                 const std::string categoryPath = joinDirFile(absRoot, categoryName.c_str());
                 if (isGameContentFolder(categoryPath)) continue;
 
-                const int allowedLeafLen = GCL_FOLDERS_MAX_PATH_NAME_SUM - (int)categoryName.size();
+                const int allowedLeafLen = gclFoldersMaxNameSum() - (int)categoryName.size();
                 if (allowedLeafLen < 1) return false;
 
                 struct ChildEntry {
@@ -1866,6 +1980,8 @@ private:
         return true;
     }
     bool applyFoldersModeEbootNameLimits() {
+        // The bundled plugin on 6.60/6.61 takes names up to 126 characters: no trimming pass
+        if (gclBundledPluginExtras()) return true;
         std::vector<std::string> devices;
         collectFolderModeDevices(devices);
         for (const auto& dev : devices) {
@@ -2117,11 +2233,11 @@ private:
     void openCurrentAppActionWarning(RunningAppWarningAction action) {
         runningAppWarningPending = action;
         msgBox = new MessageBox(
-            "Attention\n"
-            "Moving, copying, or renaming the currently-running app might fail or cause issues.",
-            okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, "Continue",
+            TR("ui_running_app_warning", "Attention\n"
+               "Moving, copying, or renaming the currently-running app might fail or cause issues."),
+            okIconTexture, SCREEN_WIDTH, SCREEN_HEIGHT, 1.0f, 15, TR("ui_continue", "Continue"),
             10, 18, 80, 9, 280, 102, PSP_CTRL_CROSS);
-        msgBox->setCancel(circleIconTexture, "Cancel", PSP_CTRL_CIRCLE);
+        msgBox->setCancel(circleIconTexture, TR("common_cancel", "Cancel"), PSP_CTRL_CIRCLE);
         msgBox->setOkAlignLeft(true);
         msgBox->setOkPosition(10, 7);
         msgBox->setOkStyle(0.7f, 0xFFBBBBBB);
@@ -2666,8 +2782,13 @@ private:
             if (!wantJpn && isJapaneseCp(cp)) wantJpn = true;
             if (wantKr || wantJpn) break;
         }
-        if (wantKr && fontKr) return fontKr;
-        if ((wantJpn || invalidUtf8 || sawNonAscii) && fontJpn) return fontJpn;
+        // Text with Japanese/Korean/Chinese also goes through the Latin font: its
+        // Latin letters, digits and punctuation come from ltn0 and every CJK
+        // character falls through the alt-font chain (jpn0 -> kr0 -> gb), which
+        // gets the same size/colour/glow (kfe_font_chain.h). Matches how popups
+        // draw, and avoids jpn0's own ':' whose glow only covers the top dot.
+        (void)wantKr; (void)wantJpn; (void)sawNonAscii;
+        if (invalidUtf8 && fontJpn) return fontJpn;
         return font;
     }
     void drawTextAligned(float x,float y,const char* s,unsigned col,int align) {
@@ -2718,6 +2839,29 @@ private:
         intraFontSetStyle(f, size, COLOR_WHITE, 0, 0.0f, INTRAFONT_ALIGN_LEFT);
         return intraFontMeasureText(f, s);
     }
+    // Key-hint panels: every label in a panel shares one size. It starts at the
+    // smallest "|0.9" multiplier among them (translation files) and shrinks
+    // further until the widest label fits between its icon and the panel edge.
+    struct HintFit { const char* label; float labelX; };
+    float hintGroupScale(float baseSize, float rightX, std::initializer_list<HintFit> rows) {
+        float sc = 1.0f;
+        KfeTextScaleBypass raw;  // measure at the plain size
+        for (const HintFit& r : rows) {
+            if (!r.label) continue;
+            sc = std::min(sc, kfeTextScaleFor(r.label));
+            const float w = measureTextWidth(baseSize, r.label);
+            const float avail = rightX - r.labelX;
+            if (w > 0.0f && w * sc > avail) sc = avail / w;
+        }
+        return std::max(sc, 0.5f);
+    }
+    // Where a key-hint label starts (same arithmetic as the drawKeyRowLeft lambdas).
+    float hintLabelX(float baseX, Texture* icon, float iconH, bool bumpRight) {
+        float x = baseX + (bumpRight ? 10.0f : 0.0f);
+        if (icon && icon->data && icon->height > 0)
+            x += (float)icon->width * (iconH / (float)icon->height) + 6.0f + (bumpRight ? 4.0f : 0.0f);
+        return x + (bumpRight ? 6.0f : 0.0f);
+    }
     void drawTextStyled(float x, float y, const char* s, float size, unsigned col, unsigned shadow,
                         int align, bool bold) {
         if (!s) return;
@@ -2736,6 +2880,10 @@ private:
         }
     }
     void drawTextureScaled(Texture* t, float x, float y, float targetH, unsigned color) {
+        // Whole-pixel position: a nearest-filtered sprite at a fractional x/y
+        // samples one texel outside the image, so an icon's edge column showed up
+        // on its other side.
+        x = floorf(x + 0.5f); y = floorf(y + 0.5f);
         if (!t || !t->data || targetH <= 0.0f) return;
         const int w = t->width;
         const int h = t->height;
@@ -2764,6 +2912,10 @@ private:
         sceGuDisable(GU_TEXTURE_2D);
     }
     void drawTextureScaledTight(Texture* t, float x, float y, float targetH, unsigned color) {
+        // Whole-pixel position: a nearest-filtered sprite at a fractional x/y
+        // samples one texel outside the image, so an icon's edge column showed up
+        // on its other side.
+        x = floorf(x + 0.5f); y = floorf(y + 0.5f);
         if (!t || !t->data || targetH <= 0.0f) return;
         const int w = t->width;
         const int h = t->height;
@@ -2785,25 +2937,42 @@ private:
 
         struct V { float u,v; unsigned color; float x,y,z; };
         V* vtx = (V*)sceGuGetMemory(2 * sizeof(V));
-        vtx[0] = { 0.5f,           0.5f,           color, x,      y,      0.0f };
-        vtx[1] = { (float)w - 0.5f, (float)h - 0.5f, color, x + dw, y + dh, 0.0f };
+        // Full image (0..w, 0..h). The old half-texel inset squashed the
+        // outermost rows/columns to half size -- the home animation's head got
+        // clipped when it bobbed into the top row. Edge texels are replicated
+        // into the padding at load (Texture.cpp), so linear filtering does not
+        // fade the borders either.
+        vtx[0] = { 0.0f,     0.0f,     color, x,      y,      0.0f };
+        vtx[1] = { (float)w, (float)h, color, x + dw, y + dh, 0.0f };
         sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 |
                                   GU_VERTEX_32BITF  | GU_TRANSFORM_2D, 2, nullptr, vtx);
         sceGuDisable(GU_TEXTURE_2D);
     }
+    // maxChars counts UTF-8 characters (not bytes), so a translated or non-ASCII
+    // label is never cut in the middle of a character.
     static std::string ellipsizeText(const std::string& s, size_t maxChars) {
-        if (s.size() <= maxChars) return s;
-        if (maxChars <= 3) return s.substr(0, maxChars);
-        return s.substr(0, maxChars - 3) + "...";
+        auto byteOffsetOfChar = [&](size_t n) -> size_t {
+            size_t i = 0, count = 0;
+            while (i < s.size() && count < n) {
+                ++i;
+                while (i < s.size() && ((unsigned char)s[i] & 0xC0) == 0x80) ++i;
+                ++count;
+            }
+            return i;
+        };
+        if (byteOffsetOfChar(maxChars) >= s.size()) return s;
+        if (maxChars <= 3) return s.substr(0, byteOffsetOfChar(maxChars));
+        return s.substr(0, byteOffsetOfChar(maxChars - 3)) + "...";
     }
     std::string currentCategoryHeaderLabel() const {
         if (view == View_CategoryContents) {
+            if (!strcasecmp(currentCategory.c_str(), "Uncategorized")) return TR("ui_uncategorized", "Uncategorized");
             if (!currentCategory.empty()) return currentCategory;
-            return "Uncategorized";
+            return TR("ui_uncategorized", "Uncategorized");
         }
         if (view == View_AllFlat) {
-            if (gclArkOn || gclProOn) return "All content";
-            return "Uncategorized";
+            if (gclArkOn || gclProOn) return TR("ui_all_content", "All content");
+            return TR("ui_uncategorized", "Uncategorized");
         }
         return currentDeviceHeaderName();
     }
@@ -2815,9 +2984,8 @@ private:
         drawRect(0, 0, SCREEN_WIDTH, bannerH, COLOR_BANNER);
 
         std::string leftLabel = "Homebrew Sorter Ultimate";
-        std::string leftLabelMutedSuffix = " v1.30";
+        std::string leftLabelMutedSuffix = " v1.41";
         Texture* deviceIcon = nullptr;
-        bool underlineLabel = false;
         const bool opHeader = (actionMode != AM_None &&
                                (opPhase == OP_SelectDevice || opPhase == OP_SelectCategory ||
                                 opPhase == OP_Confirm));
@@ -2838,14 +3006,14 @@ private:
         };
 
         if (opHeader) {
-            leftLabel = (actionMode == AM_Copy) ? "Copy Operation" : "Move Operation";
+            leftLabel = (actionMode == AM_Copy) ? TR("ui_hdr_copy_operation", "Copy Operation")
+                                                : TR("ui_hdr_move_operation", "Move Operation");
             leftLabelMutedSuffix.clear();
             deviceIcon = nullptr;
             if ((opPhase == OP_SelectCategory || opPhase == OP_Confirm) &&
                 !opDestDevice.empty() && opDestDevice[0] != '_') {
                 pickDeviceIconFor(opDestDevice);
             }
-            underlineLabel = false;
         } else if (!showRoots && (view == View_Categories || view == View_GclSettings)) {
             leftLabel = currentDeviceHeaderName();
             leftLabelMutedSuffix.clear();
@@ -2853,7 +3021,6 @@ private:
         } else if (!showRoots && (view == View_CategoryContents || view == View_AllFlat)) {
             leftLabel = ellipsizeText(currentCategoryHeaderLabel(), 23);
             leftLabelMutedSuffix.clear();
-            underlineLabel = true;
             pickDeviceIcon();
         }
 
@@ -2876,45 +3043,25 @@ private:
         } else {
             drawTextAligned(textX, textY, leftLabel.c_str(), COLOR_WHITE, INTRAFONT_ALIGN_LEFT);
         }
-        if (underlineLabel && leftLabel.find('_') != std::string::npos) {
-            const float scale = 0.5f;
-            const float underscoreW = measureTextWidth(scale, "_");
-            const float underlineY = textY + 2.0f;
-            std::string prefix;
-            prefix.reserve(leftLabel.size());
-            for (size_t ci = 0; ci < leftLabel.size(); ++ci) {
-                if (leftLabel[ci] == '_') {
-                    float prefixW = measureTextWidth(scale, prefix.c_str());
-                    float ux = textX + prefixW;
-                    int lineW = (int)(underscoreW + 1.0f);
-                    if (lineW < 1) lineW = 1;
-                    drawRect((int)(ux), (int)(underlineY - 1.0f), lineW, 1, COLOR_WHITE);
-                }
-                prefix.push_back(leftLabel[ci]);
-            }
-        }
+        // Underscores get their line from the font wrapper (kfe_font_chain.h).
 
-        char mid[64];
-        float midX = 195.0f;
-        int midAlign = INTRAFONT_ALIGN_LEFT;
+        // Where the left label ends -- the centred middle text must not run into it.
+        float leftEndX = textX + measureTextWidth(0.5f, leftLabel.c_str());
+        if (!leftLabelMutedSuffix.empty()) leftEndX += measureTextWidth(0.5f, leftLabelMutedSuffix.c_str());
+
+        char mid[128];
+        mid[0] = '\0';
         if (opHeader) {
             const int count = (opSrcCount > 0) ? opSrcCount : (int)opSrcPaths.size();
             const std::string total = humanSize3(opSrcTotalBytes);
-            const char* appWord = (count == 1) ? "App" : "Apps";
+            const char* appWord = (count == 1) ? TR("ui_app_singular", "App") : TR("common_apps", "Apps");
             snprintf(mid, sizeof(mid), "%d %s / %s", count, appWord, total.c_str());
-            midX = SCREEN_WIDTH * 0.5f;
-            midAlign = INTRAFONT_ALIGN_CENTER;
         } else if (showRoots) {
-            snprintf(mid, sizeof(mid), "Main Menu");
-            midX = 215.0f;
+            snprintf(mid, sizeof(mid), "%s", TR("ui_hdr_main_menu", "Main Menu"));
         } else if (view == View_Categories) {
-            snprintf(mid, sizeof(mid), "Categories: %d", categoryDisplayCount());
-            midX = SCREEN_WIDTH / 2.0f;
-            midAlign = INTRAFONT_ALIGN_CENTER;
+            snprintf(mid, sizeof(mid), TR("ui_hdr_categories_n", "Categories: %d"), categoryDisplayCount());
         } else if (view == View_GclSettings) {
-            snprintf(mid, sizeof(mid), "Categories Settings");
-            midX = SCREEN_WIDTH / 2.0f;
-            midAlign = INTRAFONT_ALIGN_CENTER;
+            snprintf(mid, sizeof(mid), "%s", TR("ui_hdr_categories_settings", "Categories Settings"));
         } else if (view == View_CategoryContents || view == View_AllFlat) {
             int appCount = (int)workingList.size();
             int selectedCount = 0;
@@ -2929,30 +3076,80 @@ private:
             }
             if (selectedCount > 0) {
                 const std::string total = humanSize3(selectedBytes);
-                snprintf(mid, sizeof(mid), "%d Selected / %s", selectedCount, total.c_str());
+                snprintf(mid, sizeof(mid), TR("ui_hdr_n_selected", "%d Selected / %s"), selectedCount, total.c_str());
             } else {
-                snprintf(mid, sizeof(mid), "Apps Found: %d", appCount);
-                midX += 4.0f;
+                snprintf(mid, sizeof(mid), TR("ui_hdr_apps_found_n", "Apps Found: %d"), appCount);
             }
         }
-        drawTextAligned(midX, textY, mid, COLOR_WHITE, midAlign);
 
         ScePspDateTime now{};
         sceRtcGetCurrentClockLocalTime(&now);
-        char date[32];
-        unsigned hour12 = (unsigned)now.hour % 12;
-        if (hour12 == 0) hour12 = 12;
-        const char* ampm = ((unsigned)now.hour < 12) ? "AM" : "PM";
-        snprintf(date, sizeof(date), "%02u/%02u/%04u %02u:%02u %s",
-                 (unsigned)now.month, (unsigned)now.day, (unsigned)now.year,
-                 hour12, (unsigned)now.minute, ampm);
+        char date[48];
+        {
+            // Most common local date/time style for the system language.
+            const unsigned Y = (unsigned)now.year, M = (unsigned)now.month, D = (unsigned)now.day;
+            const unsigned h = (unsigned)now.hour, mi = (unsigned)now.minute;
+            unsigned hour12 = h % 12;
+            if (hour12 == 0) hour12 = 12;
+            const char* ampm = (h < 12) ? TR("ui_time_am", "AM") : TR("ui_time_pm", "PM");
+            switch (kfei18n::languageId()) {
+                case PSP_SYSTEMPARAM_LANGUAGE_JAPANESE:             // 2026/12/13 13:05
+                case PSP_SYSTEMPARAM_LANGUAGE_CHINESE_SIMPLIFIED:
+                    snprintf(date, sizeof(date), "%04u/%02u/%02u %02u:%02u", Y, M, D, h, mi);
+                    break;
+                case PSP_SYSTEMPARAM_LANGUAGE_CHINESE_TRADITIONAL:  // 2026/12/13 下午 01:05
+                    snprintf(date, sizeof(date), "%04u/%02u/%02u %s %02u:%02u", Y, M, D, ampm, hour12, mi);
+                    break;
+                case PSP_SYSTEMPARAM_LANGUAGE_KOREAN:               // 2026.12.13 오후 1:05
+                    snprintf(date, sizeof(date), "%04u.%02u.%02u %s %u:%02u", Y, M, D, ampm, hour12, mi);
+                    break;
+                case PSP_SYSTEMPARAM_LANGUAGE_GERMAN:               // 13.12.2026 13:05
+                case PSP_SYSTEMPARAM_LANGUAGE_RUSSIAN:
+                    snprintf(date, sizeof(date), "%02u.%02u.%04u %02u:%02u", D, M, Y, h, mi);
+                    break;
+                case PSP_SYSTEMPARAM_LANGUAGE_DUTCH:                // 13-12-2026 13:05
+                    snprintf(date, sizeof(date), "%02u-%02u-%04u %02u:%02u", D, M, Y, h, mi);
+                    break;
+                case PSP_SYSTEMPARAM_LANGUAGE_FRENCH:               // 13/12/2026 13:05
+                case PSP_SYSTEMPARAM_LANGUAGE_SPANISH:
+                case PSP_SYSTEMPARAM_LANGUAGE_ITALIAN:
+                case PSP_SYSTEMPARAM_LANGUAGE_PORTUGUESE:
+                    snprintf(date, sizeof(date), "%02u/%02u/%04u %02u:%02u", D, M, Y, h, mi);
+                    break;
+                default:                                            // 12/13/2026 01:05 PM
+                    snprintf(date, sizeof(date), "%02u/%02u/%04u %02u:%02u %s", M, D, Y, hour12, mi, ampm);
+                    break;
+            }
+        }
         drawTextAligned(SCREEN_WIDTH - 5.0f, textY, date, COLOR_WHITE, INTRAFONT_ALIGN_RIGHT);
+
+        // Middle text ("Apps Found: 3", "Main Menu", ...): the same place on
+        // every page -- centred on the screen as a whole (label + value). Only
+        // nudged (or, as a last resort, shrunk) if a long translation would
+        // collide with the left label or the clock.
+        if (mid[0]) {
+            const float gap = 8.0f;
+            const float minX = leftEndX + gap;
+            const float maxX = SCREEN_WIDTH - 5.0f - measureTextWidth(0.5f, date) - gap;
+            float sc = 0.5f;
+            float w = measureTextWidth(sc, mid);
+            if (w > maxX - minX && w > 0.0f) {
+                sc = 0.5f * (maxX - minX) / w;
+                if (sc < 0.35f) sc = 0.35f;
+                w = measureTextWidth(sc, mid);
+            }
+            float x = SCREEN_WIDTH * 0.5f - w * 0.5f;
+            if (x + w > maxX) x = maxX - w;
+            if (x < minX) x = minX;
+            drawTextStyled(x, textY, mid, sc, COLOR_WHITE, 0, INTRAFONT_ALIGN_LEFT, false);
+        }
 
         if (showRoots) {
             if (actionMode != AM_None && !opHeader) {
-                const char* v = (actionMode == AM_Copy) ? "Copy" : "Move";
-                std::string msg = std::string("Select Destination Storage (") + v + " Mode)";
-                drawText(10, 25, msg.c_str(), COLOR_WHITE);
+                const char* msg = (actionMode == AM_Copy)
+                    ? TR("ui_select_dest_storage_copy", "Select Destination Storage (Copy Mode)")
+                    : TR("ui_select_dest_storage_move", "Select Destination Storage (Move Mode)");
+                drawText(10, 25, msg, COLOR_WHITE);
             }
         } else if (!(view == View_CategoryContents || view == View_AllFlat)) {
             char buf[256];
@@ -3281,6 +3478,10 @@ private:
             const float ctrlH = 39.0f;
             drawRect((int)ctrlX, (int)(ctrlY - 1.0f), (int)ctrlW, (int)(ctrlH + 1.0f), COLOR_BANNER);
             const unsigned keyTextCol = 0xFFBBBBBB;
+            const float hintScale = hintGroupScale(0.7f, ctrlX + ctrlW - 4.0f, {
+                { TR("common_select", "Select"), hintLabelX(ctrlX + 5.0f, okIconTexture, 15.0f, true) },
+                { TR("common_back", "Back"),     hintLabelX(ctrlX + 5.0f, circleIconTexture, 15.0f, true) },
+            });
             auto drawKeyRowLeft = [&](float baseX, float& y, Texture* icon, const char* label,
                                       bool bumpRight, unsigned textCol){
                 float iconH = 15.0f;
@@ -3296,14 +3497,14 @@ private:
                     x += iconW + gap;
                 }
                 const float labelPad = bumpRight ? 6.0f : 0.0f;
-                drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f, textCol, 0, INTRAFONT_ALIGN_LEFT, false);
+                { KfeTextScaleBypass b; drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f * hintScale, textCol, 0, INTRAFONT_ALIGN_LEFT, false); }
                 y += 17.0f;
             };
 
             float keyY = ctrlY + 13.0f;
             const float keyX = ctrlX + 5.0f;
-            drawKeyRowLeft(keyX, keyY, okIconTexture, "Select", true, keyTextCol);
-            drawKeyRowLeft(keyX, keyY, circleIconTexture, "Back", true, keyTextCol);
+            drawKeyRowLeft(keyX, keyY, okIconTexture, TR("common_select", "Select"), true, keyTextCol);
+            drawKeyRowLeft(keyX, keyY, circleIconTexture, TR("common_back", "Back"), true, keyTextCol);
 
             const int rowCount = (int)entries.size();
             const float top = panelY + 4.0f;
@@ -3348,10 +3549,10 @@ private:
                 float iconH = 0.0f;
 
                 if (!strcmp(name, "ms0:/")) {
-                    lines[0] = "Memory"; lines[1] = "Stick"; lineCount = 2;
+                    lines[0] = TR("ui_root_memory_stick_l1", "Memory"); lines[1] = TR("ui_root_memory_stick_l2", "Stick"); lineCount = 2;
                     scale = 0.95f; icon = rootMemIcon; iconH = 40.0f;
                 } else if (!strcmp(name, "ef0:/")) {
-                    lines[0] = "System"; lines[1] = "Storage"; lineCount = 2;
+                    lines[0] = TR("ui_root_system_storage_l1", "System"); lines[1] = TR("ui_root_system_storage_l2", "Storage"); lineCount = 2;
                     scale = 0.95f; icon = rootInternalIcon; iconH = 40.0f;
                 } else {
                     lines[0] = rootDisplayName(name);
@@ -3443,18 +3644,23 @@ private:
                     const std::string usedStr = (totalB > 0) ? humanSize3(usedB) : std::string("--");
                     const bool showNeed = (needB > 0) || isSameMove;
 
-                    std::string freeLine = std::string("Free Space: ") + freeStr;
-                    drawTextStyled(infoX, infoY, freeLine.c_str(), infoScale, freeCol, 0, INTRAFONT_ALIGN_LEFT, false);
+                    char freeLine[128];
+                    snprintf(freeLine, sizeof(freeLine), TR("ui_free_space", "Free Space: %s"), freeStr.c_str());
+                    drawTextStyled(infoX, infoY, freeLine, infoScale, freeCol, 0, INTRAFONT_ALIGN_LEFT, false);
                     infoY += infoLineH;
                     if (showNeed) {
-                        std::string needLine = isSameMove
-                            ? std::string("Space Needed: N/A")
-                            : std::string("Space Needed: ") + humanSize3(needB);
-                        drawTextStyled(infoX, infoY, needLine.c_str(), infoScale, needCol, 0, INTRAFONT_ALIGN_LEFT, false);
+                        char needLine[128];
+                        if (isSameMove) {
+                            snprintf(needLine, sizeof(needLine), "%s", TR("ui_space_needed_na", "Space Needed: N/A"));
+                        } else {
+                            snprintf(needLine, sizeof(needLine), TR("ui_space_needed", "Space Needed: %s"), humanSize3(needB).c_str());
+                        }
+                        drawTextStyled(infoX, infoY, needLine, infoScale, needCol, 0, INTRAFONT_ALIGN_LEFT, false);
                         infoY += infoLineH;
                     }
-                    std::string usedLine = std::string("Used Space: ") + usedStr;
-                    drawTextStyled(infoX, infoY, usedLine.c_str(), infoScale, usedCol, 0, INTRAFONT_ALIGN_LEFT, false);
+                    char usedLine[128];
+                    snprintf(usedLine, sizeof(usedLine), TR("ui_used_space", "Used Space: %s"), usedStr.c_str());
+                    drawTextStyled(infoX, infoY, usedLine, infoScale, usedCol, 0, INTRAFONT_ALIGN_LEFT, false);
                 }
             }
             return;
@@ -3480,7 +3686,7 @@ private:
             ? (keyIconX + keyIconW + keyGap + keyLabelPad)
             : (keyBaseX + keyLabelPad);
         float keyTextBaseline = keyY + 2.0f;
-        drawTextStyled(keyTextX, keyTextBaseline, "Select", keyLabelScale, keyTextCol, 0, INTRAFONT_ALIGN_LEFT, false);
+        drawTextStyled(keyTextX, keyTextBaseline, TR("common_select", "Select"), keyLabelScale, keyTextCol, 0, INTRAFONT_ALIGN_LEFT, false);
 
         const float creditGap = 6.0f;
         const float creditY = ctrlY + keyH + creditGap - 1.0f;
@@ -3488,8 +3694,8 @@ private:
         drawRect((int)ctrlX, (int)(creditY - 1.0f), (int)ctrlW, (int)(creditH + 1.0f), COLOR_BANNER);
         const float creditTopLineY = creditY + 14.0f;
         const float creditBottomY = creditY + creditH - 6.0f;
-        std::string credit = gHomeAnimEntries.empty() ? "No animations" : currentHomeAnimCredit();
-        drawTextStyled(ctrlX + ctrlW * 0.5f, creditTopLineY, "Animation by:", 0.7f, keyTextCol, 0, INTRAFONT_ALIGN_CENTER, false);
+        std::string credit = gHomeAnimEntries.empty() ? std::string(TR("ui_no_animations", "No animations")) : currentHomeAnimCredit();
+        drawTextStyled(ctrlX + ctrlW * 0.5f, creditTopLineY, TR("ui_animation_by", "Animation by:"), 0.7f, keyTextCol, 0, INTRAFONT_ALIGN_CENTER, false);
         drawTextStyled(ctrlX + ctrlW * 0.5f, creditBottomY, credit.c_str(), 0.7f, COLOR_WHITE, 0, INTRAFONT_ALIGN_CENTER, false);
 
         const float switchGap = 5.0f;
@@ -3506,7 +3712,7 @@ private:
         if (rIconTexture && rIconTexture->data) {
             drawTextureScaled(rIconTexture, ctrlX + ctrlW - switchIconH - 5.0f, switchPadY, switchIconH, 0xFFFFFFFF);
         }
-        drawTextStyled(switchMidX, switchPadY + 12.0f, "Change Animation", 0.7f, keyTextCol, 0, INTRAFONT_ALIGN_CENTER, false);
+        drawTextStyled(switchMidX, switchPadY + 12.0f, TR("ui_change_animation", "Change Animation"), 0.7f, keyTextCol, 0, INTRAFONT_ALIGN_CENTER, false);
         char animBuf[32];
         int animCount = (int)gHomeAnimEntries.size();
         int animIdxOne = (gHomeAnimIndex >= 0 && gHomeAnimIndex < animCount) ? (gHomeAnimIndex + 1) : 0;
@@ -3539,7 +3745,7 @@ private:
             float drawY = animY + (animH - drawH) * 0.5f;
             drawTextureScaledTight(animTex, drawX, drawY, drawH, 0xFFFFFFFF);
         } else {
-            const char* noAnim = gHomeAnimEntries.empty() ? "No animations" : "Loading...";
+            const char* noAnim = gHomeAnimEntries.empty() ? TR("ui_no_animations", "No animations") : TR("common_loading", "Loading...");
             drawTextStyled(animX + animW * 0.5f, animY + animH * 0.5f, noAnim,
                            0.7f, COLOR_GRAY, 0, INTRAFONT_ALIGN_CENTER, false);
         }
@@ -3568,16 +3774,16 @@ private:
             float iconH = 0.0f;
 
             if (!strcmp(name, "ms0:/")) {
-                lines[0] = "Memory"; lines[1] = "Stick"; lineCount = 2;
+                lines[0] = TR("ui_root_memory_stick_l1", "Memory"); lines[1] = TR("ui_root_memory_stick_l2", "Stick"); lineCount = 2;
                 scale = 0.95f; icon = rootMemIcon; iconH = 40.0f;
             } else if (!strcmp(name, "ef0:/")) {
-                lines[0] = "System"; lines[1] = "Storage"; lineCount = 2;
+                lines[0] = TR("ui_root_system_storage_l1", "System"); lines[1] = TR("ui_root_system_storage_l2", "Storage"); lineCount = 2;
                 scale = 0.95f; icon = rootInternalIcon; iconH = 40.0f;
             } else if (!strcmp(name, "__USB_MODE__")) {
-                lines[0] = "USB Mode";
+                lines[0] = rootDisplayName(name);   // "USB Mode" (translated there)
                 scale = 0.7f; icon = rootUsbIcon; iconH = 21.0f;
             } else if (!strcmp(name, "__GCL_TOGGLE__")) {
-                lines[0] = "Game Categories:";
+                lines[0] = rootDisplayName(name);   // "Game Categories:" (translated there)
                 scale = 0.7f; icon = rootCategoriesIcon; iconH = 25.0f;
             } else {
                 lines[0] = rootDisplayName(name);
@@ -3646,7 +3852,7 @@ private:
                 }
 
                 if (isOff) {
-                    const char* stateText = "Turned off";
+                    const char* stateText = TR("ui_gcl_turned_off", "Turned off");
                     const float stateScale = 0.6f;
                     const float stateLineH = 16.0f * stateScale;
                     const float stateBaseline = stateCenterY - (stateLineH * 0.5f) + (stateLineH * 0.75f) - 5.0f;
@@ -3723,8 +3929,8 @@ private:
             if (rIconTexture && rIconTexture->data) {
                 drawTextureScaled(rIconTexture, rX, modePadY, modeIconH, rIconCol);
             }
-            drawTextStyled(ctrlX + ctrlW * 0.5f, modePadY + 12.0f, "Change Mode", modeScale, 0xFFBBBBBB, 0, INTRAFONT_ALIGN_CENTER, false);
-            drawTextStyled(ctrlX + ctrlW * 0.5f, modePadY + 32.0f, catSortMode ? "Sort" : "Standard",
+            drawTextStyled(ctrlX + ctrlW * 0.5f, modePadY + 12.0f, TR("ui_change_mode", "Change Mode"), modeScale, 0xFFBBBBBB, 0, INTRAFONT_ALIGN_CENTER, false);
+            drawTextStyled(ctrlX + ctrlW * 0.5f, modePadY + 32.0f, catSortMode ? TR("ui_mode_sort", "Sort") : TR("ui_mode_standard", "Standard"),
                            modeScale, catSortMode ? sortCol : stdCol, 0, INTRAFONT_ALIGN_CENTER, false);
         }
 
@@ -3732,7 +3938,17 @@ private:
         const unsigned saveTextCol = 0xFF17D0FD;
         const unsigned pickedGlowCol = 0xFF8CE8FE;
 
-        // Controls box
+        // Controls box. One label size for every mode of this panel, so it
+        // does not jump when switching between Standard and Sort.
+        const float hintKeyX = ctrlX + 5.0f;
+        const float hintScale = hintGroupScale(0.7f, ctrlX + ctrlW - 4.0f, {
+            { TR("common_select", "Select"),                    hintLabelX(hintKeyX, okIconTexture, 15.0f, true) },
+            { TR("common_rename", "Rename"),                    hintLabelX(hintKeyX, selectIconTexture, 18.0f, false) },
+            { TR("ui_key_category_ops", "Category Ops."),       hintLabelX(hintKeyX, triangleIconTexture, 15.0f, true) },
+            { TR("common_back", "Back"),                        hintLabelX(hintKeyX, circleIconTexture, 15.0f, true) },
+            { TR("ty_pick_up_drop", "Pick Up/Drop"),            hintLabelX(hintKeyX, okIconTexture, 15.0f, true) },
+            { TR("ui_key_save_list_order", "Save List Order"),  hintLabelX(hintKeyX, startIconTexture, 18.0f, false) },
+        });
         auto drawKeyRowLeft = [&](float baseX, float& y, Texture* icon, const char* label,
                                   bool bumpRight, unsigned textCol, float rowStep){
             float iconH = 15.0f;
@@ -3749,24 +3965,24 @@ private:
                 x += iconW + gap;
             }
             const float labelPad = bumpRight ? 6.0f : 0.0f;
-            drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f, textCol, 0, INTRAFONT_ALIGN_LEFT, false);
+            { KfeTextScaleBypass b; drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f * hintScale, textCol, 0, INTRAFONT_ALIGN_LEFT, false); }
             y += rowStep;
         };
 
         float keyY = ctrlY + 13.0f;
         const float keyX = ctrlX + 5.0f;
         if (opCategoryMode) {
-            drawKeyRowLeft(keyX, keyY, okIconTexture, "Select", true, keyTextCol, 17.0f);
-            drawKeyRowLeft(keyX, keyY, circleIconTexture, "Back", true, keyTextCol, 17.0f);
+            drawKeyRowLeft(keyX, keyY, okIconTexture, TR("common_select", "Select"), true, keyTextCol, 17.0f);
+            drawKeyRowLeft(keyX, keyY, circleIconTexture, TR("common_back", "Back"), true, keyTextCol, 17.0f);
         } else if (!catSortMode) {
-            drawKeyRowLeft(keyX, keyY, okIconTexture, "Select", true, keyTextCol, 18.0f);
-            drawKeyRowLeft(keyX, keyY, selectIconTexture, "Rename", false, keyTextCol, 18.0f);
-            drawKeyRowLeft(keyX, keyY, triangleIconTexture, "Category Ops.", true, keyTextCol, 18.0f);
-            drawKeyRowLeft(keyX, keyY, circleIconTexture, "Back", true, keyTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, okIconTexture, TR("common_select", "Select"), true, keyTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, selectIconTexture, TR("common_rename", "Rename"), false, keyTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, triangleIconTexture, TR("ui_key_category_ops", "Category Ops."), true, keyTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, circleIconTexture, TR("common_back", "Back"), true, keyTextCol, 18.0f);
         } else {
-            drawKeyRowLeft(keyX, keyY, okIconTexture, "Pick Up/Drop", true, keyTextCol, 18.0f);
-            drawKeyRowLeft(keyX, keyY, startIconTexture, "Save List Order", false, saveTextCol, 18.0f);
-            drawKeyRowLeft(keyX, keyY, circleIconTexture, "Back", true, keyTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, okIconTexture, TR("ty_pick_up_drop", "Pick Up/Drop"), true, keyTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, startIconTexture, TR("ui_key_save_list_order", "Save List Order"), false, saveTextCol, 18.0f);
+            drawKeyRowLeft(keyX, keyY, circleIconTexture, TR("common_back", "Back"), true, keyTextCol, 18.0f);
         }
 
         // Categories list
@@ -3827,6 +4043,15 @@ private:
             return out;
         };
 
+        // "Apps" column header: its own (short) translation, shrunk if still
+        // wider than the shaded count column behind it.
+        const char* appsColLabel = TR("ui_apps_column", "Apps");
+        float appsColScale = 0.6f;
+        {
+            const float maxW = 38.0f;
+            const float w = measureTextWidth(0.6f, appsColLabel);
+            if (w > maxW) appsColScale = 0.6f * maxW / w;
+        }
         auto drawRow = [&](int i, float centerY, bool showCount, bool showAppsLabel) {
             const char* name = entries[i].d_name;
             const bool sel = (i == selectedIndex);
@@ -3865,7 +4090,6 @@ private:
             if (isPicked) shadowCol = pickedGlowCol;
 
             const float scale = 0.5f;
-            const float appsScale = 0.6f;
             const float lineH = 16.0f * scale;
             const float baseline = centerY + (lineH * 0.25f) - 2.0f;
 
@@ -3903,10 +4127,16 @@ private:
                 }
             }
 
+            // The settings and "Uncategorized" rows keep their English names in
+            // entries[] (other code matches on them); only the drawn text is translated.
+            const char* shownName = name;
+            if (isSettingsRow) shownName = TR("ty_game_categories_settings", "Game Categories Settings");
+            else if (isUncategorizedRow) shownName = TR("ui_uncategorized", "Uncategorized");
+
             float textOffsetX = 0.0f;
             float textOverflow = 0.0f;
             if (textAvailW > 0.0f) {
-                const float textW = measureTextWidth(scale, name);
+                const float textW = measureTextWidth(scale, shownName);
                 textOverflow = textW - textAvailW;
             }
             if (sel && textOverflow > 2.0f) {
@@ -3916,7 +4146,7 @@ private:
                 if (textOffsetX > textOverflow) textOffsetX = textOverflow;
             }
 
-            std::string drawLabel = name;
+            std::string drawLabel = shownName;
             if (textAvailW > 0.0f) {
                 const float clipOffset = (textOffsetX > 0.0f) ? textOffsetX : 0.0f;
                 drawLabel = clipTextToWidth(drawLabel, textAvailW, clipOffset, scale);
@@ -3924,26 +4154,10 @@ private:
 
             drawTextStyled(textLeftX, baseline, drawLabel.c_str(),
                            scale, textCol, shadowCol, INTRAFONT_ALIGN_LEFT, false);
-            if (drawLabel.find('_') != std::string::npos) {
-                const float underscoreW = measureTextWidth(scale, "_");
-                const float underlineY = baseline + 2.0f;
-                std::string prefix;
-                prefix.reserve(drawLabel.size());
-                for (size_t ci = 0; ci < drawLabel.size(); ++ci) {
-                    if (drawLabel[ci] == '_') {
-                        float prefixW = measureTextWidth(scale, prefix.c_str());
-                        float ux = textLeftX + prefixW;
-                        int lineW = (int)(underscoreW + 1.0f);
-                        if (lineW < 1) lineW = 1;
-                        drawRect((int)(ux), (int)(underlineY - 1.0f), lineW, 1, textCol);
-                    }
-                    prefix.push_back(drawLabel[ci]);
-                }
-            }
 
             if (showAppsLabel) {
-                intraFontSetStyle(font, appsScale, COLOR_GRAY, 0, 0.0f, INTRAFONT_ALIGN_CENTER);
-                intraFontPrint(font, countCenterX, baseline + 1.0f, "Apps");
+                intraFontSetStyle(font, appsColScale, COLOR_GRAY, 0, 0.0f, INTRAFONT_ALIGN_CENTER);
+                intraFontPrint(font, countCenterX, baseline + 1.0f, appsColLabel);
             }
 
             if (showCount) {
@@ -3964,8 +4178,8 @@ private:
                 drawTextStyled(textLeftX, baseline, label, appsScale, COLOR_WHITE, 0x40000000,
                                INTRAFONT_ALIGN_LEFT, false);
             }
-            intraFontSetStyle(font, appsScale, COLOR_GRAY, 0, 0.0f, INTRAFONT_ALIGN_CENTER);
-            intraFontPrint(font, countCenterX, baseline + 1.0f, "Apps");
+            intraFontSetStyle(font, appsColScale, COLOR_GRAY, 0, 0.0f, INTRAFONT_ALIGN_CENTER);
+            intraFontPrint(font, countCenterX, baseline + 1.0f, appsColLabel);
         };
 
         if (hasSettingsRow) {
@@ -3982,7 +4196,7 @@ private:
             drawRect(solidX, lineY, solidW, 1, COLOR_GRAY);
         } else if (opHeader) {
             const float centerY = top + rowH * 0.5f;
-            drawAppsHeader(centerY, "Select Destination Category");
+            drawAppsHeader(centerY, TR("ui_select_dest_category", "Select Destination Category"));
             const int lineY = (int)(top + rowH + 0.0f);
             const int lineX = (int)(panelX + 13.0f);
             const int lineW = (int)(panelW - 70.0f);
@@ -4029,6 +4243,10 @@ private:
         drawRect((int)ctrlX, (int)(ctrlY - 1.0f), (int)ctrlW, (int)(ctrlH + 1.0f), COLOR_BANNER);
 
         const unsigned keyTextCol = 0xFFBBBBBB;
+        const float hintScale = hintGroupScale(0.7f, ctrlX + ctrlW - 4.0f, {
+            { TR("common_select", "Select"), hintLabelX(ctrlX + 5.0f, okIconTexture, 15.0f, true) },
+            { TR("common_back", "Back"),     hintLabelX(ctrlX + 5.0f, circleIconTexture, 15.0f, true) },
+        });
         auto drawKeyRowLeft = [&](float baseX, float& y, Texture* icon, const char* label,
                                   bool bumpRight, unsigned textCol){
             float iconH = 15.0f;
@@ -4045,33 +4263,68 @@ private:
                 x += iconW + gap;
             }
             const float labelPad = bumpRight ? 6.0f : 0.0f;
-            drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f, textCol, 0, INTRAFONT_ALIGN_LEFT, false);
+            { KfeTextScaleBypass b; drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f * hintScale, textCol, 0, INTRAFONT_ALIGN_LEFT, false); }
             y += 18.0f;
         };
 
         float keyY = ctrlY + 13.0f;
         const float keyX = ctrlX + 5.0f;
-        drawKeyRowLeft(keyX, keyY, okIconTexture, "Select", true, keyTextCol);
-        drawKeyRowLeft(keyX, keyY, circleIconTexture, "Back", true, keyTextCol);
+        drawKeyRowLeft(keyX, keyY, okIconTexture, TR("common_select", "Select"), true, keyTextCol);
+        drawKeyRowLeft(keyX, keyY, circleIconTexture, TR("common_back", "Back"), true, keyTextCol);
 
         const int rowCount = (int)entries.size();
         const float top = panelY + 4.0f + CAT_LIST_OFFSET_Y;
         const float rowH = CAT_ROW_H + 3.0f;
         const float iconGap = 10.0f;
         const float textLeftX = panelX + 32.0f;
-        const float blacklistCenterY = top + rowH * 0.5f;
-        const int lineY = (int)(top + rowH * 1.0f - 2.0f);
+        const int topCount = std::min(gclTopRowCount, rowCount);
+        const int lineY = (int)(top + rowH * (float)topCount - 2.0f);
         const int lineX = (int)(panelX + 13.0f);
         const int lineW = (int)(panelW - 25.0f);
         const float scrollTrackX = panelX + panelW - 6.0f;
-        const float listTop = (float)lineY + 7.0f;
-        const int rowStart = (rowCount > 1) ? 1 : rowCount;
+        const float listTop = (topCount > 0) ? (float)lineY + 7.0f : top;
+        const int rowStart = topCount;
         const int listCount = rowCount - rowStart;
         const int visibleRows = listCount;
         const int maxScroll = 0;
         scrollOffset = 0;
         const int startRow = rowStart;
         const int endRow = rowCount;
+
+        const unsigned long long nowUs = (unsigned long long)sceKernelGetSystemTimeWide();
+        if (gclSettingsScrollIndex != selectedIndex) {
+            gclSettingsScrollIndex = selectedIndex;
+            gclSettingsScrollStartUs = nowUs;
+        }
+        // Visible slice of s that fits maxW after skipping offsetPx (whole UTF-8 chars).
+        auto clipTextToWidth = [&](const std::string& s, float maxW, float offsetPx, float scale)->std::string {
+            if (s.empty() || maxW <= 0.0f) return std::string();
+            float skip = (offsetPx > 0.0f) ? offsetPx : 0.0f;
+            float used = 0.0f;
+            std::string out;
+            out.reserve(s.size());
+            size_t ci = 0;
+            while (ci < s.size()) {
+                unsigned char lead = (unsigned char)s[ci];
+                size_t charLen = (lead < 0x80) ? 1 : ((lead & 0xE0) == 0xC0) ? 2 : ((lead & 0xF0) == 0xE0) ? 3 : ((lead & 0xF8) == 0xF0) ? 4 : 1;
+                if (ci + charLen > s.size()) break;
+                std::string ch = s.substr(ci, charLen);
+                float cw = measureTextWidth(scale, ch.c_str());
+                if (skip > 0.0f) {
+                    if (skip >= cw) { skip -= cw; ci += charLen; continue; }
+                    skip = 0.0f;
+                    ci += charLen;
+                    continue;
+                }
+                if (used + cw > maxW) break;
+                out += ch;
+                used += cw;
+                ci += charLen;
+            }
+            return out;
+        };
+        // Text may not run past the panel's right edge (leave room for the scrollbar).
+        const float textRightX = panelX + panelW - 10.0f;
 
         auto drawStandardRow = [&](int i, float centerY) {
             const char* name = entries[i].d_name;
@@ -4084,11 +4337,12 @@ private:
             const float baseline = centerY + (lineH * 0.25f) - 2.0f;
             const float iconH = 15.0f;
 
-            const bool isBlacklistRow = (!strncasecmp(name, "Folder Rename Blacklist:", 24));
+            // Row kinds, not row text: the text is translated.
+            const int kind = gclRowKindAt(i);
+            const bool isBlacklistRow = (kind == GCL_ROW_Blacklist);
             Texture* icon = catSettingsIcon;
-            if (isBlacklistRow) {
-                if (blacklistIcon) icon = blacklistIcon;
-            }
+            if (isBlacklistRow && blacklistIcon) icon = blacklistIcon;
+            if (kind == GCL_ROW_Compact && compactIcon) icon = compactIcon;
             if (icon && icon->data && icon->height > 0) {
                 float iconW = (float)icon->width * (iconH / (float)icon->height);
                 float iconX = textLeftX - iconGap - iconW + 3.0f;
@@ -4097,24 +4351,51 @@ private:
                 drawTextureScaled(icon, iconX, iconY, iconH, disabled ? 0x66FFFFFF : 0xFFFFFFFF);
             }
 
+            // "Label: value" -- the label is drawn in the row colour, the value in
+            // white. Accept a full-width colon too (CJK translations).
             const char* colon = strchr(name, ':');
+            size_t colonLen = 1;
+            if (!colon) {
+                colon = strstr(name, "\xEF\xBC\x9A");  // U+FF1A
+                colonLen = 3;
+            }
             if (colon) {
-                std::string left(name, (size_t)(colon - name + 1));
-                std::string right(colon + 1);
+                std::string left(name, (size_t)(colon - name) + colonLen);
+                std::string right(colon + colonLen);
                 const unsigned valueCol = disabled ? COLOR_GRAY : COLOR_WHITE;
                 drawTextStyled(textLeftX, baseline, left.c_str(),
                                scale, labelCol, shadowCol, INTRAFONT_ALIGN_LEFT, true);
                 const float leftW = measureTextWidth(scale, left.c_str());
-                drawTextStyled(textLeftX + leftW, baseline, right.c_str(),
+                const float valueX = textLeftX + leftW;
+                const float availW = textRightX - valueX;
+                std::string drawValue = right;
+                if (availW > 0.0f) {
+                    // Too long (usually a translation): marquee the white value
+                    // on the selected row like game titles, clip it otherwise.
+                    const float overflow = measureTextWidth(scale, right.c_str()) - availW;
+                    if (overflow > 2.0f) {
+                        float offsetX = 0.0f;
+                        if (sel) {
+                            const float speed = 120.0f; // px/sec, same as the lists
+                            const double elapsed = (double)(nowUs - gclSettingsScrollStartUs) / 1000000.0;
+                            offsetX = (float)(elapsed * speed);
+                            if (offsetX > overflow) offsetX = overflow;
+                        }
+                        drawValue = clipTextToWidth(right, availW, offsetX, scale);
+                    }
+                } else {
+                    drawValue.clear();
+                }
+                drawTextStyled(valueX, baseline, drawValue.c_str(),
                                scale, valueCol, 0, INTRAFONT_ALIGN_LEFT, false);
             } else {
                 drawTextStyled(textLeftX, baseline, name, scale, labelCol, shadowCol, INTRAFONT_ALIGN_LEFT, false);
             }
         };
 
-        if (rowCount > 0) drawStandardRow(0, blacklistCenterY);
+        for (int i = 0; i < topCount; ++i) drawStandardRow(i, top + rowH * ((float)i + 0.5f));
 
-        if (lineW > 0) {
+        if (topCount > 0 && lineW > 0) {
             drawHFadeLine(lineX, lineY, lineW, 1, 0xA0, 20, 0x00C0C0C0);
         }
 
@@ -4153,6 +4434,26 @@ private:
         const unsigned keyTextCol = 0xFFBBBBBB;
         const unsigned saveTextCol = 0xFF17D0FD;
         const unsigned pickedGlowCol = 0xFF8CE8FE;
+        // One label size for the whole panel (both L-toggle wordings included,
+        // so it does not change when L is pressed).
+        const float hintKeyX = ctrlX + 5.0f;
+        float markLabelX = hintKeyX;
+        if (squareIconTexture && squareIconTexture->data && squareIconTexture->height > 0)
+            markLabelX += (float)squareIconTexture->width * (15.0f / (float)squareIconTexture->height) + 3.0f;
+        markLabelX += measureTextWidth(0.6f, "+") + 3.0f;
+        if (updownIconTexture && updownIconTexture->data && updownIconTexture->height > 0)
+            markLabelX += (float)updownIconTexture->width * (15.0f / (float)updownIconTexture->height) + 6.0f;
+        const float hintScale = hintGroupScale(0.7f, ctrlX + ctrlW - 4.0f, {
+            { TR("ty_pick_up_drop", "Pick Up/Drop"),               hintLabelX(hintKeyX, okIconTexture, 15.0f, true) },
+            { TR("ui_key_toggle_filenames", "Toggle Filenames"),   hintLabelX(hintKeyX, lIconTexture, 15.0f, true) },
+            { TR("ui_key_toggle_app_titles", "Toggle App Titles"), hintLabelX(hintKeyX, lIconTexture, 15.0f, true) },
+            { TR("ui_key_alphabetize", "Alphabetize"),             hintLabelX(hintKeyX, rIconTexture, 15.0f, true) },
+            { TR("ui_key_save_list_order", "Save List Order"),     hintLabelX(hintKeyX, startIconTexture, 18.0f, false) },
+            { TR("common_rename", "Rename"),                       hintLabelX(hintKeyX, selectIconTexture, 18.0f, false) },
+            { TR("ui_key_mark_for_app_ops", "Mark for App Ops."),  markLabelX },
+            { TR("ui_key_app_operations", "App Operations"),       hintLabelX(hintKeyX, triangleIconTexture, 15.0f, true) },
+            { TR("common_back", "Back"),                           hintLabelX(hintKeyX, circleIconTexture, 15.0f, true) },
+        });
         auto drawKeyRowLeft = [&](float baseX, float& y, Texture* icon, const char* label,
                                   bool bumpRight, unsigned textCol){
             float iconH = 15.0f;
@@ -4169,7 +4470,7 @@ private:
                 x += iconW + gap;
             }
             const float labelPad = bumpRight ? 6.0f : 0.0f;
-            drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f, textCol, 0, INTRAFONT_ALIGN_LEFT, false);
+            { KfeTextScaleBypass b; drawTextStyled(x + labelPad, y + 2.0f, label, 0.7f * hintScale, textCol, 0, INTRAFONT_ALIGN_LEFT, false); }
             y += 17.0f;
         };
         auto drawKeyRowSquarePlusUpDown = [&](float baseX, float& y, const char* label, unsigned textCol){
@@ -4189,21 +4490,22 @@ private:
             drawTextStyled(x, y + 1.0f, "+", plusScale, 0xFFFFFFFF, 0, INTRAFONT_ALIGN_LEFT, false);
             x += measureTextWidth(plusScale, "+") + plusGap;
             if (drawIcon(updownIconTexture) > 0.0f) x += iconGap;
-            drawTextStyled(x, y + 2.0f, label, 0.7f, textCol, 0, INTRAFONT_ALIGN_LEFT, false);
+            { KfeTextScaleBypass b; drawTextStyled(x, y + 2.0f, label, 0.7f * hintScale, textCol, 0, INTRAFONT_ALIGN_LEFT, false); }
             y += 17.0f;
         };
 
         float keyY = ctrlY + 13.0f;
         const float keyX = ctrlX + 5.0f;
-        drawKeyRowLeft(keyX, keyY, okIconTexture, "Pick Up/Drop", true, keyTextCol);
-        const char* toggleLabel = showTitles ? "Toggle Filenames" : "Toggle App Titles";
+        drawKeyRowLeft(keyX, keyY, okIconTexture, TR("ty_pick_up_drop", "Pick Up/Drop"), true, keyTextCol);
+        const char* toggleLabel = showTitles ? TR("ui_key_toggle_filenames", "Toggle Filenames")
+                                             : TR("ui_key_toggle_app_titles", "Toggle App Titles");
         drawKeyRowLeft(keyX, keyY, lIconTexture, toggleLabel, true, keyTextCol);
-        drawKeyRowLeft(keyX, keyY, rIconTexture, "Alphabetize", true, keyTextCol);
-        drawKeyRowLeft(keyX, keyY, startIconTexture, "Save List Order", false, saveTextCol);
-        drawKeyRowLeft(keyX, keyY, selectIconTexture, "Rename", false, keyTextCol);
-        drawKeyRowSquarePlusUpDown(keyX, keyY, "Mark for App Ops.", keyTextCol);
-        drawKeyRowLeft(keyX, keyY, triangleIconTexture, "App Operations", true, keyTextCol);
-        drawKeyRowLeft(keyX, keyY, circleIconTexture, "Back", true, keyTextCol);
+        drawKeyRowLeft(keyX, keyY, rIconTexture, TR("ui_key_alphabetize", "Alphabetize"), true, keyTextCol);
+        drawKeyRowLeft(keyX, keyY, startIconTexture, TR("ui_key_save_list_order", "Save List Order"), false, saveTextCol);
+        drawKeyRowLeft(keyX, keyY, selectIconTexture, TR("common_rename", "Rename"), false, keyTextCol);
+        drawKeyRowSquarePlusUpDown(keyX, keyY, TR("ui_key_mark_for_app_ops", "Mark for App Ops."), keyTextCol);
+        drawKeyRowLeft(keyX, keyY, triangleIconTexture, TR("ui_key_app_operations", "App Operations"), true, keyTextCol);
+        drawKeyRowLeft(keyX, keyY, circleIconTexture, TR("common_back", "Back"), true, keyTextCol);
 
         if (entries.empty()) return;
 
@@ -4641,7 +4943,10 @@ private:
             } else if (view == View_Categories) {
                 drawText(10,y, (std::string(v)+": X = Choose Category   O: Cancel").c_str(), COLOR_WHITE);
             } else {
-                drawText(10,y, (std::string(v)+" mode active…   O: Cancel").c_str(), COLOR_WHITE);
+                drawText(10,y, (actionMode == AM_Copy)
+                                   ? TR("ui_copy_mode_active_hint", "Copy mode active…   O: Cancel")
+                                   : TR("ui_move_mode_active_hint", "Move mode active…   O: Cancel"),
+                         COLOR_WHITE);
             }
             return;
         }
@@ -4680,7 +4985,7 @@ private:
         sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
         drawRect(0, bannerY, SCREEN_WIDTH, bannerH, COLOR_BANNER);
         drawTextAligned(SCREEN_WIDTH / 2.0f, textY,
-                        "Original by Sakya, Valentin, & Suloku. Reimagined by wad11656. Thanks joel16.",
+                        TR("ui_footer_credits", "Original by Sakya, Valentin, & Suloku. Reimagined by wad11656. Thanks joel16."),
                         COLOR_WHITE, INTRAFONT_ALIGN_CENTER);
     }
 
@@ -4690,8 +4995,8 @@ private:
         std::vector<GroupedAlphaRow> rows = {
             { AppGroup_Iso,      "ISO",              &isoIconTexture,      nullptr,                nullptr, 0.0f },
             { AppGroup_Psx,      "PSX",              &ps1IconTexture,      nullptr,                nullptr, 0.0f },
-            { AppGroup_Homebrew, "Homebrew",         &homebrewIconTexture, nullptr,                nullptr, -1.0f },
-            { AppGroup_UpdDlc,   "Supplemental Data (DLC/Update/TG-16)", &updateIconTexture, &turbografxIconTexture, "/", 0.0f },
+            { AppGroup_Homebrew, TR("ui_group_homebrew", "Homebrew"), &homebrewIconTexture, nullptr,      nullptr, -1.0f },
+            { AppGroup_UpdDlc,   TR("ui_group_supplemental", "Supplemental Data (DLC/Update/TG-16/PCE)"), &updateIconTexture, &turbografxIconTexture, "/", 0.0f },
         };
         if (!groupedAlphaOrder.empty()) {
             std::vector<GroupedAlphaRow> ordered;
@@ -4726,9 +5031,20 @@ private:
         const int   panelH = 38;     // "Loading..." panel height
         const int   baseDY = 24;     // "Loading..." first-line baseline offset
 
-        const char* pre = "Hold ";
-        char post[96];
-        snprintf(post, sizeof(post), " for %d sec. for Grouped Alphabetize", rHoldSecondsLeft);
+        // One translatable sentence; "[R]" marks where the R button icon goes.
+        char line[192];
+        snprintf(line, sizeof(line), TR("ui_hold_r_grouped_alpha", "Hold [R] for %d sec. for Grouped Alphabetize"),
+                 rHoldSecondsLeft);
+        std::string preStr, postStr;
+        const char* mark = strstr(line, "[R]");
+        if (mark) {
+            preStr.assign(line, (size_t)(mark - line));
+            postStr.assign(mark + 3);
+        } else {
+            postStr.assign(line);   // translation dropped the marker: icon goes first
+        }
+        const char* pre = preStr.c_str();
+        const char* post = postStr.c_str();
 
         // R.png is drawn at its native size -- deliberately not scaled up to the
         // 1.0 text, so the button glyph matches the one used elsewhere in the UI.

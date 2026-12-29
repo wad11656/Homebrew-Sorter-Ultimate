@@ -1,0 +1,22 @@
+Categoriemodus
+Selecteert de weergavemodus voor de games/homebrew.
+Multi MS
+Contextmenu
+Mappen
+Categorieprefix
+Gebruik het prefix "CAT_" om categorieën te herkennen.
+Geen
+CAT-prefix
+Ongecategoriseerd tonen
+Hiermee kan inhoud zonder categorie worden verborgen.
+Nee
+Alleen Memory Stick™
+Alleen intern geheugen
+Beide
+Categorieën sorteren
+Hiermee kunnen categorieën worden gesorteerd met CAT_XX of XXhomebrew.
+Nee
+Ja
+Zonder categorie
+Per categorie
+Mappen (met EBOOT-media)
