@@ -46,7 +46,7 @@ include $(PSPSDK)/lib/build.mak
 # Standard EBOOT's pieces, SND0 left out
 $(NOSOUND_EBOOT): $(TARGET).prx $(PSP_EBOOT_SFO)
 	mkdir -p $(dir $@)
-	$(PACK_PBP) $@ $(PSP_EBOOT_SFO) $(PSP_EBOOT_ICON) $(PSP_EBOOT_ICON1) $(PSP_EBOOT_UNKPNG) \
+	$(PACK_PBP) $@ $(PSP_EBOOT_SFO) $(PSP_EBOOT_ICON) $(PSP_EBOOT_ICON1) $(PSP_EBOOT_PIC0) \
 		$(PSP_EBOOT_PIC1) NULL $(TARGET).prx $(PSP_EBOOT_PSAR)
 
 # Regenerate your exports stub
